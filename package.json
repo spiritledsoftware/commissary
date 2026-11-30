@@ -34,7 +34,7 @@
     "@commissary/tools": "workspace:*",
     "@commitlint/cli": "21.2.4",
     "@commitlint/config-conventional": "21.2.4",
-    "@distilled.cloud/cloudflare": "1.0.0-rc.18",
+    "@distilled.cloud/cloudflare": "1.0.0-rc.20",
     "@effect/platform-node": "4.1.2",
     "@effect/tsgo": "0.70.0",
     "@types/node": "catalog:",
