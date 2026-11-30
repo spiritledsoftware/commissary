@@ -26,7 +26,7 @@
     "@commissary/contract": "workspace:*",
     "@commissary/core": "workspace:*",
     "@commissary/state": "workspace:*",
-    "@scalar/openapi-upgrader": "0.4.7",
+    "@scalar/openapi-upgrader": "0.5.1",
     "effect": "catalog:",
     "graphql": "17.1.0",
     "js-yaml": "catalog:",

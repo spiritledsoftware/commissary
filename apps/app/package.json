@@ -10,8 +10,8 @@
     "typecheck": "tsrs"
   },
   "dependencies": {
-    "@better-auth/core": "1.7.18",
-    "@better-auth/sso": "1.7.18",
+    "@better-auth/core": "1.7.27",
+    "@better-auth/sso": "1.7.27",
     "@commissary/auth": "workspace:*",
     "@commissary/billing": "workspace:*",
     "@commissary/contract": "workspace:*",
@@ -21,7 +21,7 @@
     "@commissary/state": "workspace:*",
     "@commissary/state-worker": "workspace:*",
     "@commissary/tools": "workspace:*",
-    "better-auth": "1.7.18",
+    "better-auth": "1.7.27",
     "effect": "catalog:"
   },
   "devDependencies": {
