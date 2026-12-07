@@ -58,9 +58,16 @@ const decodePruneReply = Schema.decodeUnknownOption(PruneReply);
 
 const CF_API_BASE = "https://api.cloudflare.com/client/v4";
 
+/** Cloudflare's Durable Objects list endpoint enforces `10 <= limit <= 10000`. */
+const MIN_PAGE_LIMIT = 10;
+
 const PAGE_LIMIT = 1000;
 
 const MAX_RETRIES = 4;
+
+const DIGITS_ONLY = /^\d+$/;
+
+const formatMiB = (bytes: number): string => (bytes / (1024 * 1024)).toFixed(2);
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
@@ -74,7 +81,11 @@ const positiveInt = (
   name: string,
 ): number => {
   if (raw === undefined) return fallback;
-  const parsed = Number.parseInt(raw, 10);
+  const trimmed = raw.trim();
+
+  if (!DIGITS_ONLY.test(trimmed))
+    throw new Error(`${name} must be an integer between 1 and ${max}`);
+  const parsed = Number.parseInt(trimmed, 10);
 
   if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > max)
     throw new Error(`${name} must be an integer between 1 and ${max}`);
@@ -141,6 +152,7 @@ export interface PruneSweepSummary {
   readonly deleted: number;
   readonly active: number;
   readonly failed: number;
+  readonly failedIds: ReadonlyArray<string>;
   readonly bytesReclaimed: number;
   readonly nextCursor?: string;
 }
@@ -168,7 +180,15 @@ export const pruneSessionState = async (options: PruneSweepOptions): Promise<Pru
 
     for (;;) {
       attempt++;
-      const response = await fetchFn(url, init);
+      let response: Response;
+
+      try {
+        response = await fetchFn(url, init);
+      } catch (error) {
+        if (attempt >= MAX_RETRIES) throw error;
+        await sleepFn(Math.min(10_000, 500 * 2 ** (attempt - 1)));
+        continue;
+      }
 
       if (response.status !== 429 && response.status < 500) return response;
 
@@ -201,8 +221,8 @@ export const pruneSessionState = async (options: PruneSweepOptions): Promise<Pru
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Cloudflare API list failed (${response.status}): ${text.slice(0, 400)}`);
+      await response.body?.cancel();
+      throw new Error(`Cloudflare API list failed (${response.status})`);
     }
 
     const parsed = decodeCfList(await response.json());
@@ -240,8 +260,8 @@ export const pruneSessionState = async (options: PruneSweepOptions): Promise<Pru
     });
 
     if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Prune endpoint failed (${response.status}): ${text.slice(0, 400)}`);
+      await response.body?.cancel();
+      throw new Error(`Prune endpoint failed (${response.status})`);
     }
 
     const parsed = decodePruneReply(await response.json());
@@ -259,30 +279,34 @@ export const pruneSessionState = async (options: PruneSweepOptions): Promise<Pru
   let deleted = 0;
   let active = 0;
   let failed = 0;
+  const failedIds: string[] = [];
   let bytesReclaimed = 0;
   let lastNextCursor: string | undefined;
 
   for (;;) {
-    // Cap the Cloudflare list page size to the remaining `--max-objects` budget so every returned object is processed
-    // and `nextCursor` always points cleanly to the first unprocessed object.
     const remainingCap = maxObjects - withStoredData;
 
     if (remainingCap <= 0) break;
 
+    // Cloudflare rejects `limit < 10`. Cap above that minimum to the remaining `--max-objects` budget; if a final
+    // page still exceeds `remainingCap` (only possible when `remainingCap < 10`), trim `storedIds` and omit
+    // `nextCursor` so resuming never skips unprocessed entries on that page.
     const pageLimit = Number.isFinite(remainingCap)
-      ? Math.min(PAGE_LIMIT, Math.max(1, Math.trunc(remainingCap)))
+      ? Math.min(PAGE_LIMIT, Math.max(MIN_PAGE_LIMIT, Math.trunc(remainingCap)))
       : PAGE_LIMIT;
 
     const page = await listPage(cursor, pageLimit);
     pages++;
     listed += page.objects.length;
 
-    const storedIds: string[] = [];
+    const allStoredIds: string[] = [];
 
     for (const entry of page.objects) {
-      if (entry.hasStoredData) storedIds.push(entry.id);
+      if (entry.hasStoredData) allStoredIds.push(entry.id);
     }
 
+    const truncatedPage = allStoredIds.length > remainingCap;
+    const storedIds = truncatedPage ? allStoredIds.slice(0, remainingCap) : allStoredIds;
     withStoredData += storedIds.length;
 
     if (!options.dryRun && storedIds.length > 0) {
@@ -295,49 +319,41 @@ export const pruneSessionState = async (options: PruneSweepOptions): Promise<Pru
         active += reply.active;
         failed += reply.failed;
         bytesReclaimed += reply.bytes_reclaimed;
+
+        for (const id of reply.failed_ids) failedIds.push(id);
       }
     }
 
-    lastNextCursor = page.nextCursor;
-    const mib = (bytesReclaimed / (1024 * 1024)).toFixed(2);
+    lastNextCursor = truncatedPage ? undefined : page.nextCursor;
 
     log(
       `page=${pages} listed=${listed} stored=${withStoredData}` +
         (options.dryRun
           ? ""
-          : ` checked=${checked} deleted=${deleted} active=${active} failed=${failed} reclaimed=${mib}MiB`) +
-        (page.nextCursor === undefined ? "" : ` nextCursor=${page.nextCursor}`),
+          : ` checked=${checked} deleted=${deleted} active=${active} failed=${failed} reclaimed=${formatMiB(bytesReclaimed)}MiB`) +
+        (lastNextCursor === undefined ? "" : ` nextCursor=${lastNextCursor}`),
     );
 
-    if (page.nextCursor === undefined || page.objects.length === 0 || withStoredData >= maxObjects)
+    if (
+      truncatedPage ||
+      page.nextCursor === undefined ||
+      page.objects.length === 0 ||
+      withStoredData >= maxObjects
+    )
       break;
     cursor = page.nextCursor;
   }
-
-  const finalMiB = (bytesReclaimed / (1024 * 1024)).toFixed(2);
 
   log(
     `done (${options.dryRun ? "dry-run" : "prune"}): pages=${pages} listed=${listed} withStoredData=${withStoredData}` +
       (options.dryRun
         ? ""
-        : ` checked=${checked} deleted=${deleted} active=${active} failed=${failed} bytesReclaimed=${bytesReclaimed} (${finalMiB} MiB)`),
+        : ` checked=${checked} deleted=${deleted} active=${active} failed=${failed} bytesReclaimed=${bytesReclaimed} (${formatMiB(bytesReclaimed)} MiB)`),
   );
 
-  if (lastNextCursor !== undefined) {
-    return {
-      pages,
-      listed,
-      withStoredData,
-      checked,
-      deleted,
-      active,
-      failed,
-      bytesReclaimed,
-      nextCursor: lastNextCursor,
-    };
-  }
+  if (failedIds.length > 0) log(`failedIds (${failedIds.length}): ${failedIds.join(",")}`);
 
-  return {
+  const summary: PruneSweepSummary = {
     pages,
     listed,
     withStoredData,
@@ -345,8 +361,11 @@ export const pruneSessionState = async (options: PruneSweepOptions): Promise<Pru
     deleted,
     active,
     failed,
+    failedIds,
     bytesReclaimed,
   };
+
+  return lastNextCursor === undefined ? summary : { ...summary, nextCursor: lastNextCursor };
 };
 
 const printHelp = (): void => {

@@ -12,7 +12,7 @@ import {
   type StateOp,
   type StateResult,
 } from "../src/index.ts";
-import { alarmOf, tablesOf } from "./testing.ts";
+import { alarmOf, seedSessionStateTables, tablesOf } from "./testing.ts";
 
 type Run = (ops: StateOp[], now: number) => Promise<StateResult[]>;
 
@@ -32,26 +32,6 @@ const stubFor = () => env.SESSION_STATE.getByName(`do-${crypto.randomUUID()}`);
 
 const dbSizeOf = (stub: DurableObjectStub<import("../src/index.ts").SessionState>) =>
   runInDurableObject(stub, (_instance, state) => state.storage.sql.databaseSize);
-
-const seedSchema = (sql: SqlStorage, withSize = false): void => {
-  const sizeCol = withSize ? ", size INTEGER NOT NULL DEFAULT 0" : "";
-  sql.exec(
-    `CREATE TABLE session_state_entries (
-       key TEXT PRIMARY KEY,
-       generation INTEGER NOT NULL,
-       expires_at INTEGER NOT NULL,
-       chunks INTEGER NOT NULL${sizeCol}
-     )`,
-  );
-  sql.exec(
-    `CREATE TABLE session_state_chunks (
-       key TEXT NOT NULL,
-       seq INTEGER NOT NULL,
-       data TEXT NOT NULL,
-       PRIMARY KEY (key, seq)
-     ) WITHOUT ROWID`,
-  );
-};
 
 // A base time near the real clock: the Durable Object arms an alarm at the earliest expiry and must not fire it.
 const T0 = Date.now();
@@ -473,12 +453,11 @@ describe("SessionState Durable Object", () => {
     const emptySize = await dbSizeOf(zombie);
     // Simulate a pre-fix zombie DO: legacy schema (no `size` column), zero rows, no alarm.
     await runInDurableObject(zombie, (_instance, state) => {
-      seedSchema(state.storage.sql, false);
+      seedSessionStateTables(state.storage.sql);
     });
 
     const outcome = await zombie.prune(T0);
     expect(outcome.deleted).toBe(true);
-    expect(outcome.remaining).toBe(0);
     expect(outcome.nextExpiry).toBeNull();
     expect(outcome.bytesBefore).toBeGreaterThan(emptySize);
     expect(await tablesOf(zombie)).toEqual([]);
@@ -487,18 +466,13 @@ describe("SessionState Durable Object", () => {
     // Legacy DO with a live row (no `size` column): prune preserves it and re-arms its alarm, and a later write migrates `size`.
     const legacyLive = stubFor();
     await runInDurableObject(legacyLive, (_instance, state) => {
-      seedSchema(state.storage.sql, false);
-      state.storage.sql.exec(
-        "INSERT INTO session_state_entries (key, generation, expires_at, chunks) VALUES ('old', 1, ?, 1)",
-        T0 + HOUR,
-      );
-      state.storage.sql.exec(
-        "INSERT INTO session_state_chunks (key, seq, data) VALUES ('old', 0, '123456')",
-      );
+      seedSessionStateTables(state.storage.sql, {
+        row: { key: "old", value: "123456", expiresAt: T0 + HOUR },
+      });
     });
 
     const kept = await legacyLive.prune(T0 + 1_000);
-    expect(kept).toMatchObject({ deleted: false, remaining: 1, nextExpiry: T0 + HOUR });
+    expect(kept).toMatchObject({ deleted: false, nextExpiry: T0 + HOUR });
     expect(await alarmOf(legacyLive)).toBe(T0 + HOUR);
 
     // Writing through a size-bounded engine migrates `size` and enforces the cap against the backfilled legacy row.
@@ -522,14 +496,10 @@ describe("SessionState Durable Object", () => {
 
     // Seed a non-empty instance directly in SQLite with no alarm set (simulating a cold-started DO with a lost alarm).
     await runInDurableObject(stub, (_instance, state) => {
-      seedSchema(state.storage.sql, true);
-      state.storage.sql.exec(
-        "INSERT INTO session_state_entries (key, generation, expires_at, chunks, size) VALUES ('k', 1, ?, 1, 1)",
-        T0 + HOUR,
-      );
-      state.storage.sql.exec(
-        "INSERT INTO session_state_chunks (key, seq, data) VALUES ('k', 0, 'v')",
-      );
+      seedSessionStateTables(state.storage.sql, {
+        withSize: true,
+        row: { key: "k", value: "v", expiresAt: T0 + HOUR },
+      });
     });
 
     expect(await alarmOf(stub)).toBeNull();

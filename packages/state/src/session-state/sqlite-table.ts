@@ -8,7 +8,7 @@
  * unpopulated Durable Object executes no DDL and allocates no SQLite storage, and `SessionState` never re-creates
  * tables after `deleteAll()`.
  */
-import type { StateRow, StateTable } from "./engine.ts";
+import type { StateRow, StateTable, TableStats } from "./engine.ts";
 
 const CHUNK_UNITS = 256 * 1024;
 
@@ -184,22 +184,28 @@ export class SqliteStateTable implements StateTable {
       .one().n;
   }
 
-  totalChars(): number {
-    if (!this.#schemaReady) return 0;
+  stats(): TableStats {
+    if (!this.#schemaReady) return { count: 0, totalChars: 0 };
 
     if (!this.#hasSizeColumn) {
-      return this.#sql
+      const count = this.count();
+
+      const totalChars = this.#sql
         .exec<{ [column: string]: SqlStorageValue; total: number }>(
           "SELECT COALESCE(SUM(LENGTH(data)), 0) AS total FROM session_state_chunks",
         )
         .one().total;
+
+      return { count, totalChars };
     }
 
-    return this.#sql
-      .exec<{ [column: string]: SqlStorageValue; total: number }>(
-        "SELECT COALESCE(SUM(size), 0) AS total FROM session_state_entries",
+    const row = this.#sql
+      .exec<{ [column: string]: SqlStorageValue; n: number; total: number }>(
+        "SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS total FROM session_state_entries",
       )
-      .one().total;
+      .one();
+
+    return { count: row.n, totalChars: row.total };
   }
 
   purgeExpired(now: number): void {

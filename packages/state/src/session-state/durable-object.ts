@@ -150,13 +150,12 @@ export class SessionState extends DurableObject<StateObjectEnv> {
       if (next === undefined) {
         await this.#destroyStorage();
 
-        return { deleted: true, remaining: 0, nextExpiry: null, bytesBefore };
+        return { deleted: true, nextExpiry: null, bytesBefore };
       }
 
-      const remaining = engine.size();
       await this.#ensureAlarm(next, true);
 
-      return { deleted: false, remaining, nextExpiry: next, bytesBefore };
+      return { deleted: false, nextExpiry: next, bytesBefore };
     });
   }
 

@@ -23,13 +23,18 @@ export interface StateRow {
   readonly expiresAt: number;
 }
 
+export interface TableStats {
+  readonly count: number;
+  readonly totalChars: number;
+}
+
 export interface StateTable {
   get(key: string): StateRow | undefined;
   put(key: string, row: StateRow): void;
   delete(key: string): void;
   count(): number;
-  /** Total UTF-16 units stored across every entry's value. */
-  totalChars(): number;
+  /** Entry count and total stored UTF-16 units in one read. */
+  stats(): TableStats;
   /** Removes every entry that expired at or before `now`. */
   purgeExpired(now: number): void;
   /** Removes the `count` entries with the lowest generations (the oldest writes). */
@@ -56,12 +61,12 @@ export class MemoryStateTable implements StateTable {
   count(): number {
     return this.rows.size;
   }
-  totalChars(): number {
-    let total = 0;
+  stats(): TableStats {
+    let totalChars = 0;
 
-    for (const row of this.rows.values()) total += row.value.length;
+    for (const row of this.rows.values()) totalChars += row.value.length;
 
-    return total;
+    return { count: this.rows.size, totalChars };
   }
   purgeExpired(now: number): void {
     for (const [key, row] of this.rows) if (row.expiresAt <= now) this.rows.delete(key);
@@ -74,7 +79,7 @@ export class MemoryStateTable implements StateTable {
     for (const [key] of oldest) this.rows.delete(key);
   }
   evictToChars(maxChars: number): void {
-    let total = this.totalChars();
+    let total = this.stats().totalChars;
 
     if (total <= maxChars || this.rows.size <= 1) return;
 
@@ -234,15 +239,20 @@ export class StateEngine {
   /** Drops expired entries first, then the oldest writes; the entry written last always has the highest generation. */
   #enforceBound(maxEntries: number, now: number): void {
     const entryLimit = Math.max(1, Math.trunc(maxEntries));
+    const current = this.#table.stats();
 
-    if (this.#table.count() <= entryLimit && this.#table.totalChars() <= this.#maxTotalChars)
-      return;
+    if (current.count <= entryLimit && current.totalChars <= this.#maxTotalChars) return;
     this.#table.purgeExpired(now);
-    const overflow = this.#table.count() - entryLimit;
+    const afterPurge = this.#table.stats();
+    const overflow = afterPurge.count - entryLimit;
 
     if (overflow > 0) this.#table.evictOldest(overflow);
 
-    if (this.#table.totalChars() > this.#maxTotalChars)
+    if (
+      overflow > 0
+        ? this.#table.stats().totalChars > this.#maxTotalChars
+        : afterPurge.totalChars > this.#maxTotalChars
+    )
       this.#table.evictToChars(this.#maxTotalChars);
   }
 

@@ -63,20 +63,29 @@ const prune = Effect.gen(function* () {
 
             return await state.SESSION_STATE.get(objectId).prune(now);
           },
-          catch: () => id,
+          catch: (cause) => ({
+            id,
+            reason: cause instanceof Error ? cause.message : String(cause),
+          }),
         }).pipe(
-          Effect.match({
-            onSuccess: (outcome) => {
-              if (outcome.deleted) {
-                deleted++;
-                bytesReclaimed += outcome.bytesBefore;
-              } else {
-                active++;
-              }
-            },
-            onFailure: (failedId) => {
-              failedIds.push(failedId);
-            },
+          Effect.matchEffect({
+            onSuccess: (outcome) =>
+              Effect.sync(() => {
+                if (outcome.deleted) {
+                  deleted++;
+                  bytesReclaimed += outcome.bytesBefore;
+                } else {
+                  active++;
+                }
+              }),
+            onFailure: ({ id: failedId, reason }) =>
+              Effect.logWarning(`session-state prune failed for ${failedId}: ${reason}`).pipe(
+                Effect.tap(() =>
+                  Effect.sync(() => {
+                    failedIds.push(failedId);
+                  }),
+                ),
+              ),
           }),
         ),
       { concurrency: PRUNE_CONCURRENCY, discard: true },

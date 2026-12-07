@@ -3,7 +3,7 @@
 // expired/empty instances without recreating tables, preserves active sessions, and covers pagination, headers,
 // redirect handling, canary cap, and retries.
 import { env, runInDurableObject } from "cloudflare:test";
-import { tablesOf } from "@commissary/state/testing";
+import { seedSessionStateTables, tablesOf } from "@commissary/state/testing";
 import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { MAX_PRUNE_BATCH } from "../src/management/session-state-routes.ts";
 import { pruneSessionState } from "../../../tools/prune-session-state.ts";
@@ -35,35 +35,7 @@ const seedLegacyState = (
   row?: { readonly key: string; readonly value: string; readonly expiresAt: number },
 ) =>
   runInDurableObject(env.SESSION_STATE.get(id), (_instance, state) => {
-    state.storage.sql.exec(
-      `CREATE TABLE session_state_entries (
-         key TEXT PRIMARY KEY,
-         generation INTEGER NOT NULL,
-         expires_at INTEGER NOT NULL,
-         chunks INTEGER NOT NULL
-       )`,
-    );
-    state.storage.sql.exec(
-      `CREATE TABLE session_state_chunks (
-         key TEXT NOT NULL,
-         seq INTEGER NOT NULL,
-         data TEXT NOT NULL,
-         PRIMARY KEY (key, seq)
-       ) WITHOUT ROWID`,
-    );
-
-    if (row !== undefined) {
-      state.storage.sql.exec(
-        "INSERT INTO session_state_entries (key, generation, expires_at, chunks) VALUES (?, 1, ?, 1)",
-        row.key,
-        row.expiresAt,
-      );
-      state.storage.sql.exec(
-        "INSERT INTO session_state_chunks (key, seq, data) VALUES (?, 0, ?)",
-        row.key,
-        row.value,
-      );
-    }
+    seedSessionStateTables(state.storage.sql, row === undefined ? {} : { row });
   });
 
 describe("POST /v9/management/platform/session-state/prune", () => {
@@ -264,10 +236,45 @@ describe("tools/prune-session-state runner", () => {
     ]);
   });
 
-  it("caps API page limit to remaining --max-objects so resume cursor never skips objects", async () => {
+  it("respects Cloudflare's minimum limit=10 and emits an exact cursor when not truncated", async () => {
     const requestedLimits: string[] = [];
 
-    const summary = await pruneSessionState({
+    const exact = await pruneSessionState({
+      accountId: "acct",
+      namespaceId: "ns",
+      cfToken: "cf-tok",
+      dryRun: true,
+      baseUrl: "",
+      maxObjects: 12,
+      log: () => {},
+      fetchImpl: async (url) => {
+        const parsed = new URL(url);
+        requestedLimits.push(parsed.searchParams.get("limit") ?? "");
+
+        return Response.json({
+          success: true,
+          result: Array.from({ length: 12 }, (_, index) => ({
+            id: hexId(index + 1),
+            hasStoredData: true,
+          })),
+          result_info: { cursor: "exact-next-cursor" },
+        });
+      },
+    });
+
+    expect(requestedLimits).toEqual(["12"]);
+    expect(exact).toMatchObject({
+      pages: 1,
+      listed: 12,
+      withStoredData: 12,
+      checked: 0,
+      nextCursor: "exact-next-cursor",
+    });
+
+    // When maxObjects < 10, limit is floored at 10 (Cloudflare minimum) and nextCursor is omitted on truncation.
+    const smallLimits: string[] = [];
+
+    const truncated = await pruneSessionState({
       accountId: "acct",
       namespaceId: "ns",
       cfToken: "cf-tok",
@@ -277,30 +284,78 @@ describe("tools/prune-session-state runner", () => {
       log: () => {},
       fetchImpl: async (url) => {
         const parsed = new URL(url);
-        requestedLimits.push(parsed.searchParams.get("limit") ?? "");
+        smallLimits.push(parsed.searchParams.get("limit") ?? "");
 
         return Response.json({
           success: true,
-          result: [
-            { id: hexId(1), hasStoredData: true },
-            { id: hexId(2), hasStoredData: true },
-          ],
-          result_info: { cursor: "exact-next-cursor" },
+          result: Array.from({ length: 10 }, (_, index) => ({
+            id: hexId(index + 1),
+            hasStoredData: true,
+          })),
+          result_info: { cursor: "would-skip-8-objects" },
         });
       },
     });
 
-    expect(requestedLimits).toEqual(["2"]);
-    expect(summary).toMatchObject({
+    expect(smallLimits).toEqual(["10"]);
+    expect(truncated).toMatchObject({
       pages: 1,
-      listed: 2,
+      listed: 10,
       withStoredData: 2,
       checked: 0,
-      nextCursor: "exact-next-cursor",
     });
+    expect(truncated.nextCursor).toBeUndefined();
   });
 
-  it("sends service-token headers and fails cleanly on a 302 Access redirect", async () => {
+  it("retries thrown network errors, logs failed IDs, and fails cleanly on a 302 Access redirect", async () => {
+    const failedTarget = hexId(42);
+    const logs: string[] = [];
+    const sleeps: number[] = [];
+    let attempts = 0;
+
+    const partial = await pruneSessionState({
+      accountId: "acct",
+      namespaceId: "ns",
+      cfToken: "cf-tok",
+      dryRun: false,
+      baseUrl: "https://commissary.test",
+      accessClientId: "cid.access",
+      accessClientSecret: "secret",
+      log: (line) => {
+        logs.push(line);
+      },
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchImpl: async (url) => {
+        if (url.startsWith("https://api.cloudflare.com/")) {
+          attempts++;
+
+          if (attempts === 1) throw new TypeError("socket reset");
+
+          return Response.json({
+            success: true,
+            result: [{ id: failedTarget, hasStoredData: true }],
+            result_info: { cursor: null },
+          });
+        }
+
+        return Response.json({
+          checked: 1,
+          deleted: 0,
+          active: 0,
+          failed: 1,
+          bytes_reclaimed: 0,
+          failed_ids: [failedTarget],
+        });
+      },
+    });
+
+    expect(sleeps).toEqual([500]);
+    expect(partial.failed).toBe(1);
+    expect(partial.failedIds).toEqual([failedTarget]);
+    expect(logs.some((line) => line.includes(failedTarget))).toBe(true);
+
     let sentHeaders: Headers | undefined;
 
     await expect(
