@@ -16,7 +16,13 @@
  */
 import { Context, Effect } from "effect";
 import { CurrentOrg, type Reply } from "@commissary/core";
-import { callControlPlane, controlPlaneOf, type StateBindings } from "@commissary/state";
+import {
+  callControlPlane,
+  controlPlaneOf,
+  type ControlPlaneStub,
+  type ControlPlaneWithParts,
+  type StateBindings,
+} from "@commissary/state";
 import type { ToolsPart } from "./control-plane-part.ts";
 
 /** The methods of the Tools part callers reach. */
@@ -70,14 +76,14 @@ type ToolsPartMethod =
   | "takeCatalogLookup";
 
 /** The Tools part of an org's ControlPlane (`ToolsPart`) as Tools sees it: the methods it calls. */
-export type ToolsControlPlanePart = Pick<ToolsPart, ToolsPartMethod> & Rpc.RpcTargetBranded;
+export type ToolsControlPlanePart = Pick<ToolsPart, ToolsPartMethod>;
 
-/** Tools' view of an org's ControlPlane: its part, reached in one pipelined round trip (`stub.tools().x(…)`). */
-export interface ToolsControlPlane extends Rpc.DurableObjectBranded {
-  tools(): ToolsControlPlanePart;
-}
+/** Tools' view of an org's ControlPlane: its part, reached in one plain-data `invokePart` round trip (`stub.tools().x(…)`). */
+export interface ToolsControlPlane extends ControlPlaneWithParts<{
+  readonly tools: ToolsControlPlanePart;
+}> {}
 
-export type ToolsControlPlaneStub = DurableObjectStub<ToolsControlPlane>;
+export type ToolsControlPlaneStub = ControlPlaneStub<ToolsControlPlane>;
 
 export interface ToolsBindings {
   /** One ControlPlane per org, seen through {@link ToolsControlPlane}. */

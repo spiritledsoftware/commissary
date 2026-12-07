@@ -21,8 +21,8 @@ import { env } from "cloudflare:workers";
 import type { Clock } from "effect";
 import { BillingPart } from "@commissary/billing/state";
 import { COMPUTER_MARKER } from "@commissary/core";
-import { composeControlPlane } from "@commissary/state";
-import type { ToolsControlPlane } from "../src/env.ts";
+import { composeControlPlane, controlPlaneStub } from "@commissary/state";
+import type { ToolsControlPlaneStub } from "../src/env.ts";
 import { browserRun } from "../src/browser/browser-run.ts";
 import { type BrowserSessionEnv, browserSessions } from "../src/browser/session-object.ts";
 import type { SessionRecord } from "../src/usage/record.ts";
@@ -66,14 +66,14 @@ export class BrowserSession extends FakeBrowserSession {
     if (BrowserSession.clock !== undefined) this.useClock(BrowserSession.clock);
   }
 
-  protected override controlPlane(org: string): DurableObjectStub<ToolsControlPlane> {
+  protected override controlPlane(org: string): ToolsControlPlaneStub {
     if (BrowserSession.failReports > 0) {
       BrowserSession.failReports -= 1;
 
       throw new Error("the ControlPlane could not be reached");
     }
 
-    return env.BROWSER_CONTROL_PLANE.getByName(org);
+    return controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(org));
   }
 
   protected override async writeRecord(record: SessionRecord): Promise<void> {
@@ -112,14 +112,14 @@ export class SandboxSession extends FakeComputerSandboxSession {
     if (SandboxSession.clock !== undefined) this.useClock(SandboxSession.clock);
   }
 
-  protected override controlPlane(org: string): DurableObjectStub<ToolsControlPlane> {
+  protected override controlPlane(org: string): ToolsControlPlaneStub {
     if (SandboxSession.failReports > 0) {
       SandboxSession.failReports -= 1;
 
       throw new Error("the ControlPlane could not be reached");
     }
 
-    return env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(org);
+    return controlPlaneStub(env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(org));
   }
 
   protected override async writeRecord(record: SessionRecord): Promise<void> {

@@ -11,6 +11,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Schema } from "effect";
 import type { SandboxNetwork } from "@commissary/contract/tools";
+import { controlPlaneStub } from "@commissary/state";
 import { NO_COMPUTER } from "../src/sandbox/toolkit.ts";
 import { computerStarts } from "./support/fake-computer.ts";
 import { fakeContainerOf, LAUNCH_STOPPED, realContainerOrgs } from "./support/fake-container.ts";
@@ -26,12 +27,13 @@ type Viewer = typeof ALICE;
 const withComputer = () => {
   const org = crypto.randomUUID();
 
-  return { org, stub: env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(org) };
+  return { org, stub: controlPlaneStub(env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(org)) };
 };
 
 type Stub = ReturnType<typeof withComputer>["stub"] | ReturnType<typeof withoutComputer>;
 
-const withoutComputer = () => env.SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID());
+const withoutComputer = () =>
+  controlPlaneStub(env.SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 const grantEveryone = async (stub: Stub) => {
   const written = await stub.tools().writeGrant(
@@ -452,7 +454,7 @@ describe("the computer, off", () => {
   });
 
   it("is a choice of the sandbox toolkit's alone", async () => {
-    const browser = env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID());
+    const browser = controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
     const onBrowser = await browser
       .tools()

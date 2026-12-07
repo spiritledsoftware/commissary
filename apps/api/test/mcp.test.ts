@@ -44,7 +44,7 @@ const upstream = (options: FakeMcpOptions = {}) =>
 /** Who acts on the org's ControlPlane: a member, and whether they are an org admin. */
 const viewer = (member: TestMember, admin = false) => ({ member: member.id, admin });
 
-const toolsOf = (org: OrgId) => env.CONTROL_PLANE.getByName(org).tools();
+const toolsOf = (org: OrgId) => controlPlaneOf(env, org).tools();
 
 type Tools = ReturnType<typeof toolsOf>;
 

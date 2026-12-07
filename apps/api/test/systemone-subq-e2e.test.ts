@@ -6,6 +6,7 @@ import { env, exports } from "cloudflare:workers";
 import { image, noul, TypeSafeClient } from "@typesafe-ai/sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { FULL_ACCESS, resetUsageDb } from "@commissary/models/testing";
 import { addMember, issueKey } from "./support/client.ts";
 
@@ -93,7 +94,7 @@ const BILLING = {
   questions: { is_billing: noul("Is this about billing?") },
 };
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 beforeAll(async () => {
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {

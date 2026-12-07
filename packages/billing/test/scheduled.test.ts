@@ -6,6 +6,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect, Fiber, Option } from "effect";
 import { TestClock } from "effect/testing";
 import { CurrentOrg, newOrgId, type OrgId } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { type BillingBindings, BillingEnv, scheduledTasks } from "../src/api.ts";
 import { orgDeletionStep } from "../src/management.ts";
 import type { BillingProvider } from "../src/provider.ts";
@@ -16,7 +17,7 @@ const NOW = Date.UTC(2026, 2, 15, 12);
 
 const task = scheduledTasks.find((candidate) => candidate.name === "billing-meter-events");
 
-const billingOf = (org: OrgId) => env.CONTROL_PLANE.getByName(org).billing();
+const billingOf = (org: OrgId) => controlPlaneOf(env, org).billing();
 
 /** One round trip to the org's part: lets the task's own calls to it (real I/O) go on meanwhile. */
 const roundTrip = (org: OrgId) => Effect.promise(async () => void (await billingOf(org).plan()));

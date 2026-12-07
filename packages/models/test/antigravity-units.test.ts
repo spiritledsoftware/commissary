@@ -3,6 +3,7 @@
 import { env } from "cloudflare:workers";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vite-plus/test";
+import { fakeControlPlaneStub } from "@commissary/state/testing";
 import {
   antigravityStateFor,
   CREDITS_REFRESH_INTERVAL_MS,
@@ -1659,7 +1660,7 @@ describe("model catalog probes", () => {
 
     const stubEnv = {
       ...env,
-      CONTROL_PLANE: { getByName: () => ({ models: () => plane }) },
+      CONTROL_PLANE: { getByName: () => fakeControlPlaneStub({ models: plane }) },
     } as unknown as Cloudflare.Env;
 
     const results = await Effect.runPromise(

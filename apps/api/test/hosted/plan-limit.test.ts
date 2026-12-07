@@ -9,7 +9,8 @@ import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { FREE_USAGE, requestsUsed, seedRequestsUsed, setPlan } from "@commissary/billing/testing";
 import type { OrgId } from "@commissary/core";
-import { resetUsageDb, withModelsPart } from "@commissary/models/testing";
+import { resetUsageDb } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 import { call, keyedOrg, roomInWindow } from "./support.ts";
 
 const FIRST_KEY = "sk-first-0001";
@@ -59,9 +60,7 @@ const chat = (key: string, model = "pool-model") =>
 const configuredOrg = async (email: string) => {
   const org = await keyedOrg(email);
 
-  const stored = await withModelsPart(env.CONTROL_PLANE.getByName(org.org), (part) =>
-    part.importConfig(YAML, "test"),
-  );
+  const stored = await controlPlaneOf(env, org.org).models().importConfig(YAML, "test");
 
   expect(stored.ok).toBe(true);
 

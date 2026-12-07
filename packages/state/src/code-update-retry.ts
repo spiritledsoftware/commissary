@@ -5,19 +5,26 @@
  * bindings so that every call through them is sent once more, on a new stub, when it fails that way; any other failure,
  * and a second reset, reaches the caller unchanged.
  *
- * A wrapped stub behaves as the runtime's: a call is sent when it is made, and a pipelined call
- * (`stub.models().pick(…)`) is still one round trip. The retry replays the whole chain on a new stub, which the wrapped
- * stub then keeps for its later calls, because a stub that threw may stay broken (Cloudflare's "Error handling" guide).
- * A stub's `id`, `name`, `fetch` and `connect` and the members every object has (`toString`, `toJSON`, …) are the
- * runtime's own, never retried: a request body is read once.
+ * A wrapped stub behaves as the runtime's: a call is sent when it is made, and a ControlPlane part call
+ * (`controlPlaneOf(env, org).models().pick(…)`) sends one `invokePart` RPC call (plain data, no `RpcTarget` stub).
+ * The retry replays the call (or any chained RPC call) on a new stub, which the wrapped stub then keeps for its later
+ * calls, because a stub that threw may stay broken (Cloudflare's "Error handling" guide). A stub's `id`, `name`,
+ * `fetch` and `connect` and the members every object has (`toString`, `toJSON`, …) are the runtime's own, never
+ * retried: a request body is read once.
  *
- * Limits: a call result that was awaited is the runtime's own (`await stub.models()` answers the runtime's stub of the
- * part, whose calls are not retried: call through the chain instead, as every caller does); and the replay sends the
- * same arguments again, so an argument that can be sent once only (a stream) fails the retry. A call the reset cut off
- * may already have stored what it wrote, and the retry sends it again all the same: resets happen only while the state
- * Worker deploys, and #128 chose one retry over failing every call in flight.
+ * Limits: the replay sends the same arguments again, so an argument that can be sent once only (a stream) fails the
+ * retry. A call the reset cut off may already have stored what it wrote, and the retry sends it again all the same:
+ * resets happen only while the state Worker deploys, and #128 chose one retry over failing every call in flight.
  */
 import type { StateBindings } from "./env.ts";
+import {
+  isObjectMember,
+  isStubRemote,
+  ownMember,
+  type RpcArgument,
+  STUB_OWN_MEMBERS,
+  type StubRemote,
+} from "./stub-proxy.ts";
 
 /** The runtime's message for a call that a deploy of the Durable Object's code cut off. */
 const CODE_UPDATE_RESET = "reset because its code was updated";
@@ -26,55 +33,26 @@ const CODE_UPDATE_RESET = "reset because its code was updated";
 export const isCodeUpdateReset = (cause: unknown): boolean =>
   cause instanceof Error && cause.message.includes(CODE_UPDATE_RESET);
 
-/** Members of a stub that are not RPC methods, or whose calls cannot be sent twice. */
-const STUB_OWN_MEMBERS: ReadonlySet<string> = new Set(["id", "name", "fetch", "connect"]);
-
-/**
- * What a wrapped stub walks: the runtime's stub, a pipelined RPC promise, or a member of one. The runtime answers every
- * property of a stub or an RPC promise with another, and a call of a member with an RPC promise.
- */
-interface Remote {
-  readonly [member: string | symbol]: Remote | undefined;
-  (...args: RemoteArgument[]): Remote;
-}
-
-/** An argument of an RPC call, of any type: the proxy passes it on untouched and never reads it. */
-interface RemoteArgument {
-  readonly opaque?: never;
-}
-
 /** What the proxy of a step stands for: a member that may be called, or the result of a call. */
-type RemoteCall = (...args: RemoteArgument[]) => void;
+type RemoteCall = (...args: RpcArgument[]) => void;
 
-/**
- * A value of the runtime the proxy reads members of: anything but `null` and `undefined`. Only that is checked: a stub
- * answers every member read with an RPC member, and calling one that is no function throws, as it would unwrapped.
- */
-const isRemote = <V>(value: V): value is V & Remote => value !== null && value !== undefined;
-
-/** `stub` as a {@link Remote}, whose members are read and called. */
-const remote = <V>(stub: V): V & Remote => {
-  if (isRemote(stub)) return stub;
+/** `stub` as a {@link StubRemote}, whose members are read and called. */
+const remote = <V>(stub: V): V & StubRemote => {
+  if (isStubRemote(stub)) return stub;
 
   throw new TypeError("a Durable Object namespace returned no stub");
 };
 
-/**
- * Whether `key` names a member every object has (`toString`, `valueOf`, `constructor`, …) or `toJSON`, which
- * serializers look up: the runtime's own, never an RPC method (`JSON.stringify` or a log would otherwise send a call).
- */
-const isObjectMember = (key: string): boolean => key in Object.prototype || key === "toJSON";
-
 /** How a step of a chain is reached again on a new stub. */
-type Replay = (stub: Remote) => Remote | undefined;
+type Replay = (stub: StubRemote) => StubRemote | undefined;
 
 /**
  * A step of a call chain: what it reached on the first stub and how to reach it again on another. A member
- * (`stub.models`) also names the step it is a member of, which a call of it keeps as its receiver. A member is read only
- * when it is awaited itself: a call reads it from its receiver.
+ * (`stub.verifyApiKey`, `stub.invokePart`) also names the step it is a member of, which a call of it keeps as its
+ * receiver. A member is read only when it is awaited itself: a call reads it from its receiver.
  */
 interface Step {
-  readonly value: () => Remote | undefined;
+  readonly value: () => StubRemote | undefined;
   readonly replay: Replay;
   readonly member?: { readonly of: Step; readonly key: string };
 }
@@ -85,10 +63,10 @@ interface Step {
  * an RPC method of that name.)
  */
 const invoke = (
-  receiver: Remote | undefined,
+  receiver: StubRemote | undefined,
   key: string | undefined,
-  args: RemoteArgument[],
-): Remote => {
+  args: RpcArgument[],
+): StubRemote => {
   const result = key === undefined ? receiver?.(...args) : receiver?.[key]?.(...args);
 
   if (result === undefined) throw new TypeError(`${key ?? "the value"} is not an RPC method`);
@@ -97,13 +75,13 @@ const invoke = (
 };
 
 /** The call of `step` with `args`: sent now on the first stub, and how to send it again on another. */
-const called = (step: Step, args: RemoteArgument[]): Step => {
+const called = (step: Step, args: RpcArgument[]): Step => {
   const { member } = step;
 
   // A member is called on what it is a member of, as the caller wrote it; anything else is called itself.
   const receiver = member === undefined ? step : member.of;
 
-  const send = (stub?: Remote) =>
+  const send = (stub?: StubRemote) =>
     invoke(stub === undefined ? receiver.value() : receiver.replay(stub), member?.key, args);
 
   const result = send();
@@ -124,9 +102,9 @@ const memberOf = (step: Step, key: string): Step => ({
  */
 const settle = async (
   step: Step,
-  fresh: () => Remote,
-  replayed: (value: Remote | undefined) => void,
-): Promise<Remote | undefined> => {
+  fresh: () => StubRemote,
+  replayed: (value: StubRemote | undefined) => void,
+): Promise<StubRemote | undefined> => {
   try {
     return await Promise.resolve(step.value());
   } catch (cause) {
@@ -140,21 +118,14 @@ const settle = async (
   }
 };
 
-/** A member of the runtime's `value` read as it is; a method keeps `value` as its receiver. */
-const ownMember = (value: Remote, key: string | symbol): Remote | undefined => {
-  const member = value[key];
-
-  return member instanceof Function ? member.bind(value) : member;
-};
-
 /** The proxy of a step past the stub: a member or a call result, which is a promise and whose members are steps. */
-const proxyOf = (step: Step, fresh: () => Remote): RemoteCall => {
-  let settled: Promise<Remote | undefined> | undefined;
+const proxyOf = (step: Step, fresh: () => StubRemote): RemoteCall => {
+  let settled: Promise<StubRemote | undefined> | undefined;
 
   // The replayed chain, once a reset made the step send it again: what its own members (`Symbol.dispose`) are read of.
-  let replay: Remote | undefined;
+  let replay: StubRemote | undefined;
 
-  const settledOnce = (): Promise<Remote | undefined> =>
+  const settledOnce = (): Promise<StubRemote | undefined> =>
     (settled ??= settle(step, fresh, (value) => {
       replay = value;
     }));
@@ -171,11 +142,11 @@ const proxyOf = (step: Step, fresh: () => Remote): RemoteCall => {
       switch (key) {
         case "then":
           return (
-            onFulfilled?: (value: Remote | undefined) => Remote,
-            onRejected?: (cause: unknown) => Remote,
+            onFulfilled?: (value: StubRemote | undefined) => StubRemote,
+            onRejected?: (cause: unknown) => StubRemote,
           ) => settledOnce().then(onFulfilled, onRejected);
         case "catch":
-          return (onRejected?: (cause: unknown) => Remote) => settledOnce().catch(onRejected);
+          return (onRejected?: (cause: unknown) => StubRemote) => settledOnce().catch(onRejected);
         case "finally":
           return (onFinally?: () => void) => settledOnce().finally(onFinally);
         default:
@@ -184,7 +155,7 @@ const proxyOf = (step: Step, fresh: () => Remote): RemoteCall => {
             : proxyOf(memberOf(step, key), fresh);
       }
     },
-    apply: (_target, _receiver, args: RemoteArgument[]) => proxyOf(called(step, args), fresh),
+    apply: (_target, _receiver, args: RpcArgument[]) => proxyOf(called(step, args), fresh),
   };
 
   // Never called itself: a function, of this proxy's own, only so that the proxy can be called (`handler.apply`).
@@ -200,9 +171,9 @@ const retryingStub = <T extends Rpc.DurableObjectBranded | undefined>(
   const stub = connect();
 
   // The stub calls go to: the first one, then the one each replay connected, since a stub that threw may stay broken.
-  let current: Remote = remote(stub);
+  let current: StubRemote = remote(stub);
 
-  const fresh = (): Remote => (current = remote(connect()));
+  const fresh = (): StubRemote => (current = remote(connect()));
 
   const root: Step = { value: () => current, replay: (next) => next };
 

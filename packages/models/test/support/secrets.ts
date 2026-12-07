@@ -1,13 +1,19 @@
 // Stored secrets (`@commissary/state`'s `secrets/`): the raw rows of a ControlPlane, and the states it can start from
 // (before encryption, a data key wrapped by another secrets key), reached through its storage and a restart
 // (`evictDurableObject`).
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { ControlPlane } from "../worker.ts";
 import type { OrgId } from "@commissary/core";
-import { deploymentSecretsKeys, openDataKey, type SecretsKeys } from "@commissary/state";
+import {
+  type ControlPlaneStub,
+  deploymentSecretsKeys,
+  openDataKey,
+  type SecretsKeys,
+} from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 
-type Stub = DurableObjectStub<ControlPlane>;
+type Stub = ControlPlaneStub<ControlPlane> | DurableObjectStub<ControlPlane>;
 
 /** The columns that hold sealed values, with the context each value is sealed for. */
 const SEALED: ReadonlyArray<{ readonly table: string; readonly column: string }> = [
@@ -42,7 +48,7 @@ export const orgDataKey = (state: DurableObjectState, org: OrgId) =>
 
 /** Restarts the ControlPlane: the next call constructs it again from its storage. */
 export const restart = async (stub: Stub): Promise<void> => {
-  await evictDurableObject(stub);
+  await evictControlPlane(stub);
 };
 
 /** The stored (wrapped) data key of the ControlPlane. */

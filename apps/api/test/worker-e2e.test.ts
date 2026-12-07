@@ -3,6 +3,8 @@
 // localhost, see vitest.config.ts). Only the upstream provider is mocked, through the global `fetch`.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import worker from "../src/index.ts";
 import { FULL_ACCESS, resetUsageDb, zstdRleBomb } from "@commissary/models/testing";
 
@@ -67,7 +69,7 @@ const usageRows = async (): Promise<UsageRow[]> =>
 /** Credential id prefix of the synthesised config key (`<provider>:<name>:<hash>`). */
 const CONFIG_KEY_ID = "openai-compatibility:mock:";
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 /** Counters the ControlPlane keeps for the provider key (written by `report`). */
 const reportedCounts = async () => {

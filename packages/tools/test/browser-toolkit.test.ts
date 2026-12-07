@@ -3,11 +3,12 @@
 // Quick Actions on the MCP endpoint's list and calls, takes overrides and grants like any org toolkit, cannot be edited
 // or removed, takes its name from stored toolkits that had it, and serves the same tools whatever browser provider is
 // behind it.
-import { env, evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import type { Schema } from "effect";
 import type { GrantSubject, ToolGrantBody } from "@commissary/contract/grants";
-import { withPart } from "@commissary/state/testing";
+import { controlPlaneStub } from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 import { UPGRADE_TO_BROWSER } from "./worker.ts";
 
 const POLICY = { ownHosts: [], localDevelopment: false };
@@ -58,11 +59,13 @@ const ALL_TOOLS = [...QUICK_ACTIONS, ...SESSION_TOOLS.map((name) => `browser_${n
 /** The tools a read grant gives: the Quick Actions and the session tools that read. */
 const READ_TOOLS = [...QUICK_ACTIONS, ...SESSION_READS.map((name) => `browser_${name}`)].toSorted();
 
-const withBrowser = () => env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID());
+const withBrowser = () =>
+  controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
-const withoutBrowser = () => env.CONTROL_PLANE.getByName(crypto.randomUUID());
+const withoutBrowser = () => controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
-const withOtherProvider = () => env.OTHER_BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID());
+const withOtherProvider = () =>
+  controlPlaneStub(env.OTHER_BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 /** Every test ControlPlane has the same Tools part. */
 type Stub = ReturnType<typeof withBrowser>;
@@ -373,24 +376,21 @@ describe("the browser toolkit", () => {
 describe("a deployment that gains the browser binding", () => {
   it("renames the org and private toolkits named browser once, to names no toolkit has", async () => {
     const name = crypto.randomUUID();
-    const before = env.UPGRADED_CONTROL_PLANE.getByName(name);
+    const before = controlPlaneStub(env.UPGRADED_CONTROL_PLANE.getByName(name));
 
     await before.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
     const add = async (viewer: typeof ALICE, toolkit: string, isPrivate: boolean) => {
-      // A stub of the part the test still held would keep the object from being evicted.
-      const added = await withPart(before.tools(), (tools) =>
-        tools.addToolkit(
-          viewer,
-          {
-            source: "https://mcp.example.com/mcp",
-            name: toolkit,
-            private: isPrivate,
-            accepts: isPrivate ? "private" : "shared",
-          },
-          "test",
-          POLICY,
-        ),
+      const added = await before.tools().addToolkit(
+        viewer,
+        {
+          source: "https://mcp.example.com/mcp",
+          name: toolkit,
+          private: isPrivate,
+          accepts: isPrivate ? "private" : "shared",
+        },
+        "test",
+        POLICY,
       );
 
       if (!added.ok) throw new Error(added.message);
@@ -407,15 +407,15 @@ describe("a deployment that gains the browser binding", () => {
     await runInDurableObject(before, (_instance, state) => {
       state.storage.kv.put(UPGRADE_TO_BROWSER, true);
     });
-    await evictDurableObject(before);
+    await evictControlPlane(before);
 
     for (let start = 0; start < 2; start++) {
-      const after = env.UPGRADED_CONTROL_PLANE.getByName(name);
+      const after = controlPlaneStub(env.UPGRADED_CONTROL_PLANE.getByName(name));
 
-      const [toolkits, alicesToolkits] = await withPart(after.tools(), async (tools) => [
-        (await tools.listToolkits(ADMIN)).toolkits,
-        (await tools.listToolkits(ALICE)).toolkits,
-      ]);
+      const [toolkits, alicesToolkits] = [
+        (await after.tools().listToolkits(ADMIN)).toolkits,
+        (await after.tools().listToolkits(ALICE)).toolkits,
+      ];
 
       const alicesView = alicesToolkits.find((toolkit) => toolkit.private);
 
@@ -442,7 +442,7 @@ describe("a deployment that gains the browser binding", () => {
       expect(alicesView?.id).toBe(alices);
 
       // Renamed once: the next start finds no toolkit named browser but the built-in one.
-      await evictDurableObject(after);
+      await evictControlPlane(after);
     }
   });
 });

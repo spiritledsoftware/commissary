@@ -48,7 +48,7 @@ import { DurableObject } from "cloudflare:workers";
 import { Clock, Duration, Effect, Option, Schema } from "effect";
 import type { OrgId } from "@commissary/core";
 import { controlPlaneOf } from "@commissary/state";
-import type { ToolsControlPlane } from "../env.ts";
+import type { ToolsControlPlane, ToolsControlPlaneStub } from "../env.ts";
 import { BROWSER_TOOLKIT } from "../toolkits/built-in.ts";
 import { hourlyCost } from "../toolkits/price.ts";
 import { insertSessionRecord, type SessionRecord } from "../usage/record.ts";
@@ -505,7 +505,7 @@ export class BrowserSession extends DurableObject<BrowserSessionEnv> {
   }
 
   /** The ControlPlane of the session's org, which hears of its alarm's closes (a test's subclass reaches its own). */
-  protected controlPlane(org: string): DurableObjectStub<ToolsControlPlane> {
+  protected controlPlane(org: string): ToolsControlPlaneStub {
     // SAFETY: a session's org is the org id of the ControlPlane whose Tools part opened it.
     return controlPlaneOf(this.env, org as OrgId);
   }

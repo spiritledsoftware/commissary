@@ -1,12 +1,13 @@
 // ControlPlane credential storage + selection through the Durable Object RPC (Workers pool).
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { env } from "cloudflare:workers";
-import { evictDurableObject } from "cloudflare:test";
-import { withModelsPart } from "./support/models-part.ts";
 import { describe, expect, it } from "vite-plus/test";
+import { controlPlaneStub } from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 import type { PickResult } from "../src/credentials/selection/types.ts";
 
-const plane = (name: string = crypto.randomUUID()) => env.CONTROL_PLANE.getByName(name);
+const plane = (name: string = crypto.randomUUID()) =>
+  controlPlaneStub(env.CONTROL_PLANE.getByName(name));
 
 const claudeFile = (extra: Record<string, unknown> = {}) => ({
   type: "claude",
@@ -104,20 +105,19 @@ describe("ControlPlane credentials (Workers pool)", () => {
     const name = crypto.randomUUID();
     const stub = plane(name);
 
-    await withModelsPart(stub, async (part) => {
-      await part.importAuthFile("claude-a.json", claudeFile(), {}, FULL_ACCESS);
-      await part.importAuthFile("claude-b.json", claudeFile({ email: "b@x.com" }), {}, FULL_ACCESS);
-      await part.setCredentialDisabled("claude-b.json", true, FULL_ACCESS);
+    const part = stub.models();
+    await part.importAuthFile("claude-a.json", claudeFile(), {}, FULL_ACCESS);
+    await part.importAuthFile("claude-b.json", claudeFile({ email: "b@x.com" }), {}, FULL_ACCESS);
+    await part.setCredentialDisabled("claude-b.json", true, FULL_ACCESS);
 
-      const result = picked(await part.pick({ providers: ["claude"], model: "claude-sonnet-4-5" }));
+    const result = picked(await part.pick({ providers: ["claude"], model: "claude-sonnet-4-5" }));
 
-      await part.report(result.lease, {
-        success: false,
-        httpStatus: 500,
-        error: { message: "boom Bearer abcdefghijklmnop", retryable: true, httpStatus: 500 },
-      });
+    await part.report(result.lease, {
+      success: false,
+      httpStatus: 500,
+      error: { message: "boom Bearer abcdefghijklmnop", retryable: true, httpStatus: 500 },
     });
-    await evictDurableObject(stub);
+    await evictControlPlane(stub);
     const fresh = plane(name);
     const list = await fresh.models().listCredentials(FULL_ACCESS);
     expect(list.map((item) => [item.id, item.disabled])).toEqual([

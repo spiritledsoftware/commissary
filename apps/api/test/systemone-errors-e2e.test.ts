@@ -7,6 +7,8 @@
 // timeout.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { FULL_ACCESS } from "@commissary/models/testing";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
@@ -62,7 +64,7 @@ const systemOne = (model: string) =>
     }),
   );
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 beforeAll(async () => {
   globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {

@@ -15,6 +15,7 @@ import { ManagementError } from "@commissary/contract/errors";
 import { WorkerExecutionContext, CurrentOrg, GLOBAL_ORG } from "@commissary/core";
 import type { Json } from "@commissary/json";
 import { LEASE_TTL_MS, type LeaseSource, type TakeLease } from "@commissary/state";
+import { fakeControlPlaneStub } from "@commissary/state/testing";
 import {
   claudeFile,
   controlPlane,
@@ -795,7 +796,7 @@ const fakePlane = (behaviour: {
 
   // SAFETY: `sweepQuotas` reaches the ControlPlane only through these methods of `getByName("global").models()`.
   const fakeEnv = {
-    CONTROL_PLANE: { getByName: () => ({ models: () => stub }) },
+    CONTROL_PLANE: { getByName: () => fakeControlPlaneStub({ models: stub }) },
   } as unknown as Env;
 
   return { calls, fakeEnv };

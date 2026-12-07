@@ -1,16 +1,17 @@
 // Cooldown/quota state, retry planning and the Worker-side picker through the real ControlPlane Durable Object.
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { env } from "cloudflare:workers";
-import { evictDurableObject } from "cloudflare:test";
-import { withModelsPart } from "./support/models-part.ts";
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
+import { controlPlaneStub } from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 import { makeControlPlanePicker } from "../src/executor/control-plane-picker.ts";
 import type { PickResult } from "../src/credentials/selection/types.ts";
 import { CurrentOrg, GLOBAL_ORG } from "@commissary/core";
 import { type EnvServices, envContext } from "./support/context.ts";
 
-const plane = (name: string = crypto.randomUUID()) => env.CONTROL_PLANE.getByName(name);
+const plane = (name: string = crypto.randomUUID()) =>
+  controlPlaneStub(env.CONTROL_PLANE.getByName(name));
 
 const claudeFile = (extra: Record<string, unknown> = {}) => ({
   type: "claude",
@@ -152,17 +153,14 @@ describe("ControlPlane report -> cooldown (Workers pool)", () => {
       const name = crypto.randomUUID();
       const stub = plane(name);
 
-      await withModelsPart(stub, async (part) => {
-        await part.importConfig(yaml, "test");
-        await part.importAuthFile("claude-a.json", claudeFile(), {}, FULL_ACCESS);
+      const part = stub.models();
+      await part.importConfig(yaml, "test");
+      await part.importAuthFile("claude-a.json", claudeFile(), {}, FULL_ACCESS);
 
-        const first = picked(
-          await part.pick({ providers: ["claude"], model: "claude-sonnet-4-5" }),
-        );
+      const first = picked(await part.pick({ providers: ["claude"], model: "claude-sonnet-4-5" }));
 
-        await part.report(first.lease, fail(500));
-      });
-      await evictDurableObject(stub);
+      await part.report(first.lease, fail(500));
+      await evictControlPlane(stub);
 
       expect(
         await plane(name)
@@ -180,25 +178,24 @@ describe("ControlPlane report -> cooldown (Workers pool)", () => {
     const stub = plane(name);
     const request = { providers: ["opencode-zen"], model: "claude-haiku-4-5" };
 
-    await withModelsPart(stub, async (part) => {
-      await part.importConfig(
-        "api-keys:\n  opencode-zen:\n    - keys: [{ api-key: sk-zen-evict }]\n",
-        "test",
-      );
-      const first = picked(await part.pick(request));
-      await part.report(first.lease, {
-        success: false,
+    const part = stub.models();
+    await part.importConfig(
+      "api-keys:\n  opencode-zen:\n    - keys: [{ api-key: sk-zen-evict }]\n",
+      "test",
+    );
+    const first = picked(await part.pick(request));
+    await part.report(first.lease, {
+      success: false,
+      httpStatus: 403,
+      retryAfterMs: 30 * 60_000,
+      error: {
+        message: "Model access is disabled",
+        retryable: false,
+        code: "model_not_found",
         httpStatus: 403,
-        retryAfterMs: 30 * 60_000,
-        error: {
-          message: "Model access is disabled",
-          retryable: false,
-          code: "model_not_found",
-          httpStatus: 403,
-        },
-      });
+      },
     });
-    await evictDurableObject(stub);
+    await evictControlPlane(stub);
 
     expect(await plane(name).models().pick(request)).toMatchObject({
       ok: false,
@@ -232,7 +229,7 @@ api-keys:
     );
 
     const picker = makeControlPlanePicker((workerEnv) =>
-      workerEnv.CONTROL_PLANE.getByName(name).models(),
+      controlPlaneStub(workerEnv.CONTROL_PLANE.getByName(name)).models(),
     );
 
     const run = <A, E>(effect: Effect.Effect<A, E, EnvServices | CurrentOrg>) =>

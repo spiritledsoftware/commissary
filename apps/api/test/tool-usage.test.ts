@@ -37,7 +37,7 @@ const upstream = (options: FakeMcpOptions = {}) =>
 
 const viewer = (member: TestMember, admin = false) => ({ member: member.id, admin });
 
-const planeOf = (org: OrgId) => env.CONTROL_PLANE.getByName(org);
+const planeOf = (org: OrgId) => controlPlaneOf(env, org);
 
 /** An org registered with the Platform (its API keys are checked there): an admin, alice and bob, private credentials and toolkits on. */
 const staffedOrg = async (prefix: string) => {

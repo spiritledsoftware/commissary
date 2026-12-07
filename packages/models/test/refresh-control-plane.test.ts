@@ -2,10 +2,12 @@
 // cron sweep (the Worker's scheduled handler runs it: apps/app/test/scheduled.test.ts). Upstream endpoints are mocked by replacing `fetch` (the DO runs in the test isolate).
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { env } from "cloudflare:test";
-import { runInDurableObject } from "cloudflare:test";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { controlPlaneStub } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 
-const plane = (name: string = crypto.randomUUID()) => env.CONTROL_PLANE.getByName(name);
+const plane = (name: string = crypto.randomUUID()) =>
+  controlPlaneStub(env.CONTROL_PLANE.getByName(name));
 
 const HOUR = 3_600_000;
 
@@ -71,7 +73,7 @@ const mockUpstream = (handler?: UpstreamHandler) => {
 };
 
 const alarmOf = (stub: ReturnType<typeof plane>) =>
-  runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
+  runInControlPlane(stub, (_instance, state) => state.storage.getAlarm());
 
 describe("ControlPlane token refresh", () => {
   it("arms the single alarm at the earliest refresh deadline and clears it when credentials go away", async () => {
@@ -117,7 +119,7 @@ describe("ControlPlane token refresh", () => {
         {},
         FULL_ACCESS,
       );
-    await runInDurableObject(stub, (instance) => instance.alarm());
+    await runInControlPlane(stub, (instance) => instance.alarm());
 
     const calls = upstream.requests.filter((request) =>
       request.url.includes("platform.claude.com"),
@@ -199,7 +201,7 @@ describe("ControlPlane token refresh", () => {
         {},
         FULL_ACCESS,
       );
-    await runInDurableObject(stub, (_instance, state) => state.storage.deleteAlarm());
+    await runInControlPlane(stub, (_instance, state) => state.storage.deleteAlarm());
     expect(await alarmOf(stub)).toBeNull();
     await stub.models().sweepRefresh();
     expect(await alarmOf(stub)).not.toBeNull();

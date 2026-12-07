@@ -3,14 +3,13 @@
 // each state it can find in production (new, before encryption, after a rotation, under another key) by restarting it
 // (`evictDurableObject`).
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
-import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { ControlPlane } from "./worker.ts";
 import type { PickResult } from "../src/credentials/selection/types.ts";
 import { OrgId } from "@commissary/core";
 import { deploymentSecretsKeys, DEV_SECRETS_KEY, isSealed, openDataKey } from "@commissary/state";
-import { storedText } from "@commissary/state/testing";
+import { inObjectPart, runInControlPlane, storedText } from "@commissary/state/testing";
 import { orgAuthIndexer } from "../src/management/auth-index.ts";
 import { controlPlane } from "./support/control-plane.ts";
 import {
@@ -20,7 +19,6 @@ import {
   wrapDataKeyUnder,
   wrappedDataKey,
 } from "./support/secrets.ts";
-import { withModelsPart } from "./support/models-part.ts";
 
 const newOrg = (): OrgId => OrgId.make(`secrets-${crypto.randomUUID().slice(0, 8)}`);
 
@@ -67,12 +65,12 @@ const orgWithSecrets = async () => {
   const org = newOrg();
   const stub = controlPlane(org);
 
-  await withModelsPart(stub, async (part) => {
-    expect(await part.importAuthFile("claude-a.json", AUTH_FILE, {}, FULL_ACCESS)).toMatchObject({
-      ok: true,
-    });
-    expect(await part.importConfig(CONFIG, "test")).toMatchObject({ ok: true });
+  const part = stub.models();
+
+  expect(await part.importAuthFile("claude-a.json", AUTH_FILE, {}, FULL_ACCESS)).toMatchObject({
+    ok: true,
   });
+  expect(await part.importConfig(CONFIG, "test")).toMatchObject({ ok: true });
 
   return { org, stub };
 };
@@ -80,25 +78,24 @@ const orgWithSecrets = async () => {
 /** What the org's secrets read as through the ControlPlane, with the auth index of every credential. */
 const readThroughControlPlane = async (stub: ReturnType<typeof controlPlane>, org: OrgId) => {
   const index = orgAuthIndexer(env, org);
+  const part = stub.models();
 
-  return await withModelsPart(stub, async (part) => {
-    const credentials = (await part.listCredentials(FULL_ACCESS)).map(({ id }) => ({
-      id,
-      index: index(id),
-    }));
+  const credentials = (await part.listCredentials(FULL_ACCESS)).map(({ id }) => ({
+    id,
+    index: index(id),
+  }));
 
-    const picked: PickResult = await part.pick({
-      providers: ["claude"],
-      model: "claude-sonnet-4-5",
-    });
-
-    return {
-      credentials: credentials.toSorted((a, b) => a.id.localeCompare(b.id)),
-      file: await part.getCredentialFile("claude-a.json", FULL_ACCESS),
-      document: (await part.getConfig()).document,
-      token: picked.ok ? picked.credential.metadata.access_token : picked.failure.code,
-    };
+  const picked: PickResult = await part.pick({
+    providers: ["claude"],
+    model: "claude-sonnet-4-5",
   });
+
+  return {
+    credentials: credentials.toSorted((a, b) => a.id.localeCompare(b.id)),
+    file: await part.getCredentialFile("claude-a.json", FULL_ACCESS),
+    document: (await part.getConfig()).document,
+    token: picked.ok ? picked.credential.metadata.access_token : picked.failure.code,
+  };
 };
 
 /**
@@ -109,7 +106,7 @@ const inStartedControlPlane = (
   stub: ReturnType<typeof controlPlane>,
   body: (plane: ControlPlane) => Promise<void>,
 ) =>
-  runInDurableObject(stub, async (plane) => {
+  runInControlPlane(stub, async (plane) => {
     await plane.started;
     await body(plane);
   });
@@ -147,7 +144,7 @@ describe("ControlPlane stored secrets", () => {
     const b = await orgWithSecrets();
 
     // Org a's sealed auth file, stored under the same name in org b, does not open there.
-    const sealed = await runInDurableObject(
+    const sealed = await runInControlPlane(
       a.stub,
       (_instance, state) =>
         state.storage.sql
@@ -155,7 +152,7 @@ describe("ControlPlane stored secrets", () => {
           .one().metadata,
     );
 
-    await runInDurableObject(b.stub, (_instance, state) => {
+    await runInControlPlane(b.stub, (_instance, state) => {
       state.storage.sql.exec(
         "UPDATE credentials SET metadata = ? WHERE id = 'claude-a.json'",
         sealed,
@@ -165,7 +162,9 @@ describe("ControlPlane stored secrets", () => {
 
     await inStartedControlPlane(b.stub, async (plane) => {
       await expect(
-        outcomeOf(() => plane.models().getCredentialFile("claude-a.json", FULL_ACCESS)),
+        outcomeOf(() =>
+          inObjectPart(plane, "models").getCredentialFile("claude-a.json", FULL_ACCESS),
+        ),
       ).rejects.toThrow(
         /credentials\/claude-a\.json: the sealed value does not open with the org's data key/,
       );
@@ -185,16 +184,20 @@ describe("ControlPlane stored secrets", () => {
     );
 
     await inStartedControlPlane(stub, async (plane) => {
-      await expect(outcomeOf(() => plane.models().listCredentials(FULL_ACCESS))).rejects.toThrow(
+      await expect(
+        outcomeOf(() => inObjectPart(plane, "models").listCredentials(FULL_ACCESS)),
+      ).rejects.toThrow(refusal);
+      await expect(outcomeOf(() => inObjectPart(plane, "models").getConfig())).rejects.toThrow(
         refusal,
       );
-      await expect(outcomeOf(() => plane.models().getConfig())).rejects.toThrow(refusal);
     });
     // Every later start fails the same way (nothing was rewritten under the wrong key).
     await restart(stub);
     await inStartedControlPlane(stub, async (plane) => {
       await expect(
-        outcomeOf(() => plane.models().getCredentialFile("claude-a.json", FULL_ACCESS)),
+        outcomeOf(() =>
+          inObjectPart(plane, "models").getCredentialFile("claude-a.json", FULL_ACCESS),
+        ),
       ).rejects.toThrow(refusal);
     });
   });
@@ -202,7 +205,7 @@ describe("ControlPlane stored secrets", () => {
   it("does not start on a deployed stage without its SECRETS_KEY, or with the development key", async () => {
     const { stub } = await orgWithSecrets();
 
-    await runInDurableObject(stub, async (_instance, state) => {
+    await runInControlPlane(stub, async (_instance, state) => {
       for (const [SECRETS_KEY, refusal] of [
         ["", /SECRETS_KEY is not set or shorter than 32 characters/],
         [DEV_SECRETS_KEY, /SECRETS_KEY is refused because ACCESS_TEAM_DOMAIN\/ACCESS_AUD are set/],
@@ -216,9 +219,11 @@ describe("ControlPlane stored secrets", () => {
 
         await refused.started;
         await expect(
-          outcomeOf(() => refused.models().listCredentials(FULL_ACCESS)),
+          outcomeOf(() => inObjectPart(refused, "models").listCredentials(FULL_ACCESS)),
         ).rejects.toThrow(refusal);
-        await expect(outcomeOf(() => refused.models().getConfig())).rejects.toThrow(refusal);
+        await expect(outcomeOf(() => inObjectPart(refused, "models").getConfig())).rejects.toThrow(
+          refusal,
+        );
       }
     });
   });
@@ -228,7 +233,7 @@ describe("ControlPlane stored secrets", () => {
 
     // The state before encryption (plain-text values, no data key), then a first start whose sealing step fails
     // halfway: nothing of it may stay.
-    const after = await runInDurableObject(stub, async (_instance, state) => {
+    const after = await runInControlPlane(stub, async (_instance, state) => {
       const { sql } = state.storage;
 
       sql.exec("UPDATE credentials SET metadata = ?", JSON.stringify(AUTH_FILE));
@@ -265,7 +270,7 @@ describe("ControlPlane stored secrets", () => {
     const { org, stub } = await orgWithSecrets();
     const before = await readThroughControlPlane(stub, org);
 
-    const sealedRows = await runInDurableObject(stub, (_instance, state) =>
+    const sealedRows = await runInControlPlane(stub, (_instance, state) =>
       state.storage.sql.exec("SELECT id, metadata FROM credentials").toArray(),
     );
 
@@ -277,7 +282,7 @@ describe("ControlPlane stored secrets", () => {
 
     // The data is not encrypted again, and the data key now opens under SECRETS_KEY alone.
     expect(
-      await runInDurableObject(stub, async (_instance, state) => {
+      await runInControlPlane(stub, async (_instance, state) => {
         await openDataKey({
           sql: state.storage.sql,
           transaction: (body) => state.storage.transactionSync(body),
@@ -296,9 +301,9 @@ describe("ControlPlane stored secrets", () => {
   it("seals what a ControlPlane stored before encryption on its first start, keeping auth indexes", async () => {
     const { org, stub } = await orgWithSecrets();
     expect(
-      await withModelsPart(stub, (part) =>
-        part.importAuthFile("claude-b.json", { ...AUTH_FILE, email: "b@x.com" }, {}, FULL_ACCESS),
-      ),
+      await stub
+        .models()
+        .importAuthFile("claude-b.json", { ...AUTH_FILE, email: "b@x.com" }, {}, FULL_ACCESS),
     ).toMatchObject({ ok: true });
     const before = await readThroughControlPlane(stub, org);
 

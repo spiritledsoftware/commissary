@@ -1,4 +1,3 @@
-import { RpcTarget } from "cloudflare:workers";
 import { Clock, type Duration, Effect, Result, type Schema } from "effect";
 import { type Access, accessTo, isFullAccess, type Scope, type Viewer } from "@commissary/auth";
 import type {
@@ -905,8 +904,9 @@ const sourceRefusal = (failure: KindFailure): ToolsRefusal | undefined =>
 /**
  * The Tools part of an org's ControlPlane (#196): the single writer for the org's toolkits, their credentials (sealed
  * with the org's data key, `core.secrets`), their tool lists, the overrides on their tools and the tool grants (#198,
- * `grants/`). An `RpcTarget` the composed `ControlPlane` constructs once per object (`new ToolsPart(ctx, core)`);
- * callers reach it as `stub.tools().x(…)`. A tool list is built here, from the MCP server, so a credential's secret
+ * `grants/`). A plain internal class the composed `ControlPlane` constructs once per object (`new ToolsPart(ctx, core)`);
+ * callers reach it as `stub.tools().x(…)` through the client-side stub wrapper (`controlPlaneOf` / `controlPlaneStub`),
+ * which dispatches one plain-data `invokePart` RPC call. A tool list is built here, from the MCP server, so a credential's secret
  * never leaves the object; the caller hands over its outbound guard's policy (ADR 0044), and every request goes through
  * the guard.
  *
@@ -918,7 +918,7 @@ const sourceRefusal = (failure: KindFailure): ToolsRefusal | undefined =>
  * providers the deployment's bindings give (`builtInProviders`): their tool grants and overrides are stored like any
  * toolkit's, while they themselves cannot be edited or removed.
  */
-export class ToolsPart extends RpcTarget implements ControlPlanePart {
+export class ToolsPart implements ControlPlanePart {
   readonly #ctx: DurableObjectState;
   readonly #core: OrgCore;
   readonly #store: ToolkitStore;
@@ -985,7 +985,6 @@ export class ToolsPart extends RpcTarget implements ControlPlanePart {
       readonly plans?: () => PlanMeter | undefined;
     } = {},
   ) {
-    super();
     this.#plans = plans;
     this.#ctx = ctx;
     this.#core = core;

@@ -11,7 +11,7 @@ import { HttpRouter } from "effect/http";
 import { AccessPrincipal, type AccessIdentity } from "@commissary/auth";
 import { BillingEnv } from "@commissary/billing/api";
 import { CurrentOrg, type OrgId } from "@commissary/core";
-import { platformOf } from "@commissary/state";
+import { controlPlaneStub, platformOf } from "@commissary/state";
 import { ToolsEnv } from "../src/env.ts";
 import { browserSessionHandlers } from "../src/management/browser-session-routes.ts";
 import { mcpRoutesAt } from "../src/mcp/endpoint.ts";
@@ -58,7 +58,7 @@ const org = async () => {
   if (!created.ok) throw new Error(created.message);
   const id = created.org.id;
 
-  const written = await env.BROWSER_CONTROL_PLANE.getByName(id)
+  const written = await controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(id))
     .tools()
     .writeGrant(
       {

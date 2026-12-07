@@ -4,7 +4,8 @@
 // 502 (Go 949b43b3, 1f76e479).
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 
 let upstream: () => Response = () => new Response("no upstream", { status: 599 });
 
@@ -61,9 +62,7 @@ beforeAll(async () => {
     return request.url.startsWith("https://xai.e2e/") ? upstream() : await realFetch(request);
   };
 
-  const stored = await withModelsPart(env.CONTROL_PLANE.getByName("global"), (part) =>
-    part.importConfig(YAML, "test"),
-  );
+  const stored = await controlPlaneOf(env, GLOBAL_ORG).models().importConfig(YAML, "test");
 
   expect(stored.ok).toBe(true);
 });

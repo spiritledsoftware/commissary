@@ -8,8 +8,9 @@
  * from. So under `alchemy dev` the state Worker's dev entry (apps/state/src/dev.ts) also exports
  * {@link DevStateBridge}, and the other Workers' dev entries bind that entrypoint as a service and replace their state
  * namespaces with {@link devBridgedNamespace}s ({@link devBridgedEnv}). Each stub of those records the call chain the
- * caller writes (`stub.models().pick(…)`) and sends it over the service binding with the object's name, as plain
- * arguments, and {@link replayDevChain} replays it on the state Worker's own stub, where the name survives. Every Worker
+ * caller writes (`stub.invokePart("models", "pick", […])`) and sends it over the service binding with the object's
+ * name, as plain arguments, and {@link replayDevChain} replays it on the state Worker's own stub, where the name
+ * survives. Every Worker
  * then shares the state Worker's one copy of each object. Deployed Workers bind the state Worker's namespaces by script
  * name (alchemy.run.ts) and never use this.
  *
@@ -19,16 +20,15 @@
  */
 import { WorkerEntrypoint } from "cloudflare:workers";
 import type { StateBindings } from "./env.ts";
+import { isObjectMember, type RpcArgument } from "./stub-proxy.ts";
 
 /** The state namespaces the bridge reaches. */
 export type DevStateBinding = keyof StateBindings;
 
 /** An argument of a bridged call, of any type: passed on untouched and never read. */
-export interface DevChainArgument {
-  readonly opaque?: never;
-}
+export type DevChainArgument = RpcArgument;
 
-/** A member read (`stub.models`), or a call of the step before it (`(…)`). */
+/** A member read (`stub.invokePart`), or a call of the step before it (`(…)`). */
 export type DevChainStep =
   | { readonly kind: "member"; readonly key: string }
   | { readonly kind: "call"; readonly args: ReadonlyArray<DevChainArgument> };
@@ -58,7 +58,7 @@ interface NamedObjects {
 
 /**
  * Replays `chain` on the stub `namespace` names `name` and answers what it reached, settled. A call keeps the member
- * it calls as written (`stub.models()` calls `models` on the stub), so the stub stays its receiver.
+ * it calls as written (`stub.verifyApiKey(…)` calls `verifyApiKey` on the stub), so the stub stays its receiver.
  */
 export const replayDevChain = async (
   namespace: NamedObjects,
@@ -112,9 +112,6 @@ type ChainCall = (...args: DevChainArgument[]) => void;
 
 /** Never called itself: a function of the proxies' own, only so that a proxy can be called (`apply` of its handler). */
 const chainTarget: ChainCall = () => undefined;
-
-/** A member every object has (`toString`, `constructor`, …) or `toJSON`, which serializers look up: never bridged. */
-const isObjectMember = (key: string): boolean => key in Object.prototype || key === "toJSON";
 
 /**
  * The proxy of `chain`: awaiting it sends it, a member read or a call of it extends it. A chain that ends in a call is

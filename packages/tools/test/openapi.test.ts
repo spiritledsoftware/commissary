@@ -7,6 +7,7 @@
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import { OUTBOUND_REFUSED_MESSAGE } from "@commissary/core";
+import { controlPlaneStub } from "@commissary/state";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { MAX_DOCUMENT_BYTES } from "../src/http/call.ts";
 import { MAX_YAML_DOCUMENT_BYTES } from "../src/openapi/document.ts";
@@ -25,7 +26,7 @@ const ALICE = { member: "m-alice", admin: false };
 
 const EVERYONE = { kind: "everyone" as const };
 
-const plane = () => env.CONTROL_PLANE.getByName(crypto.randomUUID());
+const plane = () => controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 type Stub = ReturnType<typeof plane>;
 

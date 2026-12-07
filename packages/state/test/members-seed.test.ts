@@ -1,17 +1,17 @@
 // Seeding the platform admins into `global` (`MemberStore.seedPlatformAdmins`, ADR 0022): the first time a ControlPlane
 // is used, the deployment's platform admins become org owners of `global`, once. Each test starts from a ControlPlane
 // whose members are cleared and whose seeding has not run.
-import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vite-plus/test";
 import { GLOBAL_ORG, OrgId } from "@commissary/core";
 import { controlPlaneOf, MemberStore } from "../src/index.ts";
+import { runInControlPlane } from "./testing.ts";
 
 const controlPlane = (org: OrgId) => controlPlaneOf(env, org);
 
 /** The members and the seeded flag back to a ControlPlane that was never used. */
 const unseeded = async (org: OrgId) => {
-  await runInDurableObject(controlPlane(org), async (instance, state) => {
+  await runInControlPlane(controlPlane(org), async (instance, state) => {
     await instance.started;
 
     for (const table of ["members", "teams", "team_members", "service_tokens"])
@@ -24,7 +24,7 @@ const unseeded = async (org: OrgId) => {
 
 /** Seeds `org`'s store with `emails` (a second call with `later` too) and answers who is a member afterwards. */
 const seed = async (org: OrgId, emails: ReadonlyArray<string>, later: ReadonlyArray<string> = []) =>
-  await runInDurableObject(controlPlane(org), (_instance, state) => {
+  await runInControlPlane(controlPlane(org), (_instance, state) => {
     const store = new MemberStore(state.storage.sql, org, (body) =>
       state.storage.transactionSync(body),
     );
@@ -60,7 +60,7 @@ describe("seeding the platform admins", () => {
   });
 
   it("raises a member who joined before it to owner", async () => {
-    await runInDurableObject(controlPlane(GLOBAL_ORG), (_instance, state) => {
+    await runInControlPlane(controlPlane(GLOBAL_ORG), (_instance, state) => {
       new MemberStore(state.storage.sql, GLOBAL_ORG, (body) =>
         state.storage.transactionSync(body),
       ).admit({ kind: "user", email: "boss@example.com" }, true);

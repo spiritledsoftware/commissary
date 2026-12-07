@@ -2,12 +2,13 @@
 // management routes never take a key, and the org's `access_clients` setting. Through the router with the real
 // ControlPlanes and a Platform registry of its own. The gate on the client API, where keys are used, is the API
 // Worker's (apps/api/test/api-keys.test.ts); the key text is tested in packages/auth (keys.test.ts).
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { parseApiKey } from "@commissary/auth";
 import { GLOBAL_ORG, OrgId } from "@commissary/core";
 import { controlPlaneOf, type ControlPlaneStub, MAX_KEYS_PER_MEMBER } from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 import { fakeMcpServer, serveFakeMcpServers } from "@commissary/tools/testing";
 import { ADMIN, isolatedPlatform, jsonInit, makeHarness, token } from "./support/management.ts";
 
@@ -330,7 +331,7 @@ describe("issuing keys", () => {
         alice.id,
       );
     });
-    await evictDurableObject(stub);
+    await evictControlPlane(stub);
 
     const names = (await stub.listApiKeys(alice.id, Date.now())).map((listed) => listed.name);
 

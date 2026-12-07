@@ -2,6 +2,8 @@
 // dev bypass: what `alchemy dev` does for the panel.
 import { env } from "cloudflare:workers";
 import { afterAll, describe, expect, it } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { makeWebHandler } from "../src/http/app.ts";
 import { requestContext } from "../src/worker-env.ts";
 import { claudeFile, resetControlPlane } from "./support/management.ts";
@@ -30,7 +32,7 @@ const get = (path: string, base = "http://localhost:8787") =>
 describe("control panel in the application", () => {
   it("loads the panel and lists credentials like the panel does", async () => {
     await resetControlPlane();
-    await env.CONTROL_PLANE.getByName("global")
+    await controlPlaneOf(env, GLOBAL_ORG)
       .models()
       .importAuthFile("claude-a.json", JSON.stringify(claudeFile()), {}, FULL_ACCESS);
 

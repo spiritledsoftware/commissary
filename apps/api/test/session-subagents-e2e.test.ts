@@ -3,7 +3,8 @@
 // one `X-Session-ID` are two sessions, so round-robin gives them different keys and affinity keeps each on its own.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 
 const KEY_A = "sk-subagent-a-0001";
 
@@ -31,7 +32,7 @@ const realFetch = globalThis.fetch;
 
 const keys: string[] = [];
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 /** One chat request of `agent` in session `s1`; resolves to the key the upstream saw. */
 const ask = async (agent: string): Promise<string | undefined> => {
@@ -69,13 +70,13 @@ beforeAll(async () => {
     });
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) => part.importConfig(YAML, "test"));
+  const stored = await controlPlane().models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 
 afterAll(async () => {
   globalThis.fetch = realFetch;
-  await withModelsPart(controlPlane(), (part) => part.importConfig("", "test"));
+  await controlPlane().models().importConfig("", "test");
 });
 
 describe("subagents of one header session", () => {

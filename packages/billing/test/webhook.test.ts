@@ -7,7 +7,7 @@ import { Context } from "effect";
 import { HttpRouter } from "effect/http";
 import { describe, expect, it } from "vite-plus/test";
 import { newOrgId, type OrgId } from "@commissary/core";
-import { platformOf } from "@commissary/state";
+import { controlPlaneOf, platformOf } from "@commissary/state";
 import { type BillingBindings, BillingEnv } from "../src/api.ts";
 import { BillingWebhookRoutes } from "../src/management.ts";
 import { FREE_USAGE, seedRequestsUsed, TEST_POLAR } from "./testing.ts";
@@ -83,7 +83,7 @@ const registeredOrg = async (): Promise<OrgId> => {
   return id;
 };
 
-const partOf = (org: OrgId) => env.CONTROL_PLANE.getByName(org).billing();
+const partOf = (org: OrgId) => controlPlaneOf(env, org).billing();
 
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 

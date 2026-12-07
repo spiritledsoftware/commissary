@@ -6,6 +6,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { OrgId } from "@commissary/core";
+import { controlPlaneOf, controlPlaneStub } from "../src/index.ts";
 import {
   type DevChainStep,
   devBridgedEnv,
@@ -55,15 +56,13 @@ describe("replayDevChain", () => {
     const org = freshOrg();
 
     const chain: DevChainStep[] = [
-      { kind: "member", key: "dummy" },
-      { kind: "call", args: [] },
-      { kind: "member", key: "add" },
-      // SAFETY: the argument is only recorded and replayed; the dummy part's method takes a string.
-      { kind: "call", args: ["a" as never] },
+      { kind: "member", key: "invokePart" },
+      // SAFETY: the arguments are only recorded and replayed; `invokePart` dispatches `dummy.add("a")`.
+      { kind: "call", args: ["dummy" as never, "add" as never, ["a"] as never] },
     ];
 
     expect(await replayDevChain(env.CONTROL_PLANE, org, chain)).toBe(1);
-    expect(await env.CONTROL_PLANE.getByName(org).dummy().list()).toEqual(["a"]);
+    expect(await controlPlaneOf(env, org).dummy().list()).toEqual(["a"]);
   });
 
   it("refuses a call of no member", async () => {
@@ -77,23 +76,23 @@ describe("replayDevChain", () => {
 });
 
 describe("a bridged stub", () => {
-  it("reaches the same object as a direct caller, calls and pipelined part calls alike", async () => {
+  it("reaches the same object as a direct caller, base calls and part calls alike", async () => {
     const { bridge } = recordingBridge();
     const org = freshOrg();
-    const stub = bridgedControlPlane(bridge).getByName(org);
+    const stub = controlPlaneStub(bridgedControlPlane(bridge).getByName(org));
 
     expect(await stub.dummy().add("a")).toBe(1);
     expect(await stub.dummy().addLater("b")).toBe(2);
     const part = stub.dummy();
     expect(await part.list()).toEqual(["a", "b"]);
-    expect(await env.CONTROL_PLANE.getByName(org).dummy().list()).toEqual(["a", "b"]);
+    expect(await controlPlaneOf(env, org).dummy().list()).toEqual(["a", "b"]);
     expect(stub.name).toBe(org);
   });
 
-  it("sends a call with the calls chained onto it in the same turn as one chain, once however often awaited", async () => {
+  it("sends a part call as one invokePart chain, once however often awaited", async () => {
     const { bridge, sent } = recordingBridge();
     const org = freshOrg();
-    const stub = bridgedControlPlane(bridge).getByName(org);
+    const stub = controlPlaneStub(bridgedControlPlane(bridge).getByName(org));
 
     const call = stub.dummy().add("a");
 
@@ -104,10 +103,8 @@ describe("a bridged stub", () => {
         binding: "CONTROL_PLANE",
         name: org,
         chain: [
-          { kind: "member", key: "dummy" },
-          { kind: "call", args: [] },
-          { kind: "member", key: "add" },
-          { kind: "call", args: ["a"] },
+          { kind: "member", key: "invokePart" },
+          { kind: "call", args: ["dummy", "add", ["a"]] },
         ],
       },
     ]);
@@ -116,20 +113,20 @@ describe("a bridged stub", () => {
   it("sends a call nobody awaits at the end of the turn, and no member read nobody awaits", async () => {
     const { bridge, sent } = recordingBridge();
     const org = freshOrg();
-    const stub = bridgedControlPlane(bridge).getByName(org);
+    const stub = controlPlaneStub(bridgedControlPlane(bridge).getByName(org));
 
     void stub.dummy().add("a");
-    void stub.other;
+    void stub.other();
 
     expect(sent).toEqual([]);
     await endOfTurn();
-    expect(sent.map(({ chain }) => chain.length)).toEqual([4]);
-    expect(await env.CONTROL_PLANE.getByName(org).dummy().list()).toEqual(["a"]);
+    expect(sent.map(({ chain }) => chain.length)).toEqual([2]);
+    expect(await controlPlaneOf(env, org).dummy().list()).toEqual(["a"]);
   });
 
   it("passes the object's failures on", async () => {
     const { bridge } = recordingBridge();
-    const stub = bridgedControlPlane(bridge).getByName(freshOrg());
+    const stub = controlPlaneStub(bridgedControlPlane(bridge).getByName(freshOrg()));
 
     await expect(settled(stub.dummy().fail("the part failed"))).rejects.toThrow("the part failed");
   });

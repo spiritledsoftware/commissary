@@ -1,9 +1,11 @@
 // OpenCode model-level cooldowns end to end: the production Worker (`exports.default.fetch`) with the real ControlPlane
 // picker and `markResult`; only the gateway is mocked, through the global `fetch`.
-import { evictDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
 
@@ -57,7 +59,7 @@ const chat = (model: string) =>
     }),
   );
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 interface Cooldown {
   readonly scope: string;
@@ -83,9 +85,7 @@ interface Listed {
  */
 const cooldowns = async (family: string): Promise<ReadonlyArray<Cooldown>> => {
   // SAFETY: the api-keys list contract (`@commissary/contract/provider-keys` ProviderKeysList).
-  const listed = (await withModelsPart(controlPlane(), (part) =>
-    part.providerKeysView(FULL_ACCESS),
-  )) as unknown as Listed;
+  const listed = (await controlPlane().models().providerKeysView(FULL_ACCESS)) as unknown as Listed;
 
   return listed.families[family]?.[0]?.group.keys[0]?.runtime?.cooldowns ?? [];
 };
@@ -98,7 +98,7 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) => part.importConfig(YAML, "test"));
+  const stored = await controlPlane().models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 
@@ -155,7 +155,7 @@ describe("OpenCode model cooldown through the ControlPlane", () => {
     expect(upstreamCalls).toEqual(["POST https://opencode.ai/inference/v1/messages"]);
 
     // The live check went idle long enough for the Durable Object to be evicted.
-    await evictDurableObject(controlPlane());
+    await evictControlPlane(controlPlane());
     upstreamCalls.length = 0;
 
     for (const model of ["opencode-zen/claude-haiku-4-5", "claude-haiku-4-5"]) {

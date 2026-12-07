@@ -1,16 +1,23 @@
 // The ControlPlane split into the org-wide base and the Models part (#134 "How an area's ControlPlane part works",
-// #148): callers reach the part as `stub.models().x()`, one pipelined round trip (vitest-pool-workers refuses a
-// pipelined call through a getter of a Durable Object stub, which #134 first planned). The split keeps the Durable
-// Object class, its storage and every table; the part reads the base through `core`, and the object's one alarm
-// reaches the part. A stub of the part the test holds keeps `evictDurableObject` from finishing, so a test that
-// restarts the object disposes of it first.
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+// #148): callers reach the part as `stub.models().x()` through the client-side stub wrapper, which dispatches one
+// plain-data `invokePart` RPC call (no `RpcTarget` stub crosses the Durable Object boundary). The split keeps the
+// Durable Object class, its storage and every table; the part reads the base through `core`, and the object's one alarm
+// reaches the part.
+import { runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { OrgId } from "@commissary/core";
-import { alarmOf, ORG_WIDE_TABLES, storedText, tablesOf } from "@commissary/state/testing";
-import { withModelsPart } from "./support/models-part.ts";
+import { controlPlaneOf } from "@commissary/state";
+import {
+  alarmOf,
+  evictControlPlane,
+  inObjectPart,
+  ORG_WIDE_TABLES,
+  runInControlPlane,
+  storedText,
+  tablesOf,
+} from "@commissary/state/testing";
 
 const OWNER = { role: "owner", sensitive: true } as const;
 
@@ -38,8 +45,7 @@ const MODELS_TABLES = [
   "quota_sweep_lease",
 ];
 
-const fresh = () =>
-  env.CONTROL_PLANE.getByName(OrgId.make(`split-${crypto.randomUUID().slice(0, 8)}`));
+const fresh = () => controlPlaneOf(env, OrgId.make(`split-${crypto.randomUUID().slice(0, 8)}`));
 
 type Stub = ReturnType<typeof fresh>;
 
@@ -60,17 +66,17 @@ const populated = async () => {
   if (!team.ok || !added.ok) throw new Error("the base refused the setup");
   await stub.addTeamMember(team.value.id, added.value.id);
 
-  const lease = await withModelsPart(stub, async (part) => {
-    await part.importConfig("routing:\n  strategy: fill-first\n", "test");
-    await part.importAuthFile(
-      "claude-a.json",
-      claudeFile(Date.now() + 10 * HOUR_MS),
-      {},
-      FULL_ACCESS,
-    );
+  const part = stub.models();
 
-    return await part.takeQuotaSweepLease("cron");
-  });
+  await part.importConfig("routing:\n  strategy: fill-first\n", "test");
+  await part.importAuthFile(
+    "claude-a.json",
+    claudeFile(Date.now() + 10 * HOUR_MS),
+    {},
+    FULL_ACCESS,
+  );
+
+  const lease = await part.takeQuotaSweepLease("cron");
 
   if (!lease.ok) throw new Error("the quota sweep lease is taken");
 
@@ -78,8 +84,10 @@ const populated = async () => {
 };
 
 /** What the base and the part answer about the org. */
-const readBack = (stub: Stub) =>
-  withModelsPart(stub, async (part) => ({
+const readBack = async (stub: Stub) => {
+  const part = stub.models();
+
+  return {
     members: await stub.listMembers(),
     teams: await stub.listTeams(),
     config: (await part.getConfig()).document,
@@ -88,14 +96,20 @@ const readBack = (stub: Stub) =>
       disabled,
     })),
     grants: (await part.grantEntries()).grants,
-  }));
+  };
+};
 
 describe("the ControlPlane's Models part", () => {
-  it("is reached in one pipelined call, stub.models().x(), and constructed once per object", async () => {
+  it("is reached in one plain-data call, stub.models().x(), and constructed once per object", async () => {
     const stub = fresh();
 
     expect((await stub.models().getConfig()).version).toBe(0);
-    expect(await runInDurableObject(stub, (plane) => plane.models() === plane.models())).toBe(true);
+    expect(
+      await runInControlPlane(
+        stub,
+        (plane) => inObjectPart(plane, "models") === inObjectPart(plane, "models"),
+      ),
+    ).toBe(true);
   });
 
   it("keeps every table of the ControlPlane under its name, the base's and the part's", async () => {
@@ -109,7 +123,7 @@ describe("the ControlPlane's Models part", () => {
     const stored = await storedText(stub);
     const before = await readBack(stub);
 
-    await evictDurableObject(stub);
+    await evictControlPlane(stub);
 
     expect(await storedText(stub)).toBe(stored);
     expect(await readBack(stub)).toEqual(before);
@@ -137,8 +151,8 @@ describe("the ControlPlane's Models part", () => {
   it("drops its own tables when the org is deleted, none of the base's", async () => {
     const { stub } = await populated();
 
-    await runInDurableObject(stub, (plane) => {
-      plane.models().wipe();
+    await runInControlPlane(stub, (plane) => {
+      inObjectPart(plane, "models").wipe();
     });
 
     expect(await tablesOf(stub)).toEqual(ORG_WIDE_TABLES);
@@ -149,9 +163,9 @@ describe("the ControlPlane's one alarm", () => {
   it("calls the part only once its wake-up is due, and the part answers its next one", async () => {
     const stub = fresh();
 
-    await runInDurableObject(stub, async (plane, state) => {
+    await runInControlPlane(stub, async (plane, state) => {
       await plane.started;
-      const part = plane.models();
+      const part = inObjectPart(plane, "models");
 
       await part.importAuthFile(
         "claude-a.json",
@@ -176,13 +190,13 @@ describe("the ControlPlane's one alarm", () => {
   it("is set to the part's next wake-up, and still reaches the part after a restart", async () => {
     const stub = fresh();
 
-    await withModelsPart(stub, (part) =>
-      part.importAuthFile("claude-a.json", claudeFile(Date.now() + 10 * HOUR_MS), {}, FULL_ACCESS),
-    );
+    await stub
+      .models()
+      .importAuthFile("claude-a.json", claudeFile(Date.now() + 10 * HOUR_MS), {}, FULL_ACCESS);
     const due = await alarmOf(stub);
 
     expect(due).not.toBeNull();
-    await evictDurableObject(stub);
+    await evictControlPlane(stub);
 
     // The new instance has not heard from the part yet: the alarm runs it, which sets the same wake-up again.
     expect(await runDurableObjectAlarm(stub)).toBe(true);

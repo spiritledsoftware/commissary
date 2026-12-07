@@ -3,6 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { newOrgId } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { tablesOf } from "@commissary/state/testing";
 import { FREE_USAGE, seedRequestsUsed, setPlan } from "./testing.ts";
 
@@ -11,7 +12,7 @@ const MID_MARCH = Date.UTC(2026, 2, 15, 12);
 
 const FIRST_OF_APRIL = Date.UTC(2026, 3, 1);
 
-const billingOf = (org = newOrgId()) => ({ org, part: env.CONTROL_PLANE.getByName(org).billing() });
+const billingOf = (org = newOrgId()) => ({ org, part: controlPlaneOf(env, org).billing() });
 
 describe("the plan", () => {
   it("is Free for an org that never set one, with nothing used", async () => {

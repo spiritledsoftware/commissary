@@ -7,7 +7,7 @@ import { env } from "cloudflare:workers";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { CurrentOrg, GLOBAL_ORG, OrgId, type ScheduledTask } from "@commissary/core";
-import { platformOf } from "@commissary/state";
+import { controlPlaneOf, platformOf } from "@commissary/state";
 import { alarmOf } from "@commissary/state/testing";
 import { runScheduledTasks, type ScheduledServices, scheduledTasks } from "../src/scheduled.ts";
 import worker from "../src/index.ts";
@@ -171,7 +171,7 @@ describe("the scheduled handler", () => {
   });
 
   it("sweeps the global ControlPlane", async () => {
-    const global = env.CONTROL_PLANE.getByName("global");
+    const global = controlPlaneOf(env, GLOBAL_ORG);
     await global.models().importAuthFile(
       "claude-a.json",
       {

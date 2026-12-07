@@ -4,6 +4,8 @@
 import { gzipSync } from "node:zlib";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
 
@@ -66,7 +68,7 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const stored = await env.CONTROL_PLANE.getByName("global").models().importConfig(YAML, "test");
+  const stored = await controlPlaneOf(env, GLOBAL_ORG).models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 

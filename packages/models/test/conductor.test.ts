@@ -9,6 +9,7 @@ import { TestClock } from "effect/testing";
 import { type AccessIdentity, AccessPrincipal } from "@commissary/auth";
 import { type BillingBindings, BillingEnv } from "@commissary/billing/api";
 import { resetBillingCaches } from "@commissary/billing/testing";
+import { fakeControlPlaneStub } from "@commissary/state/testing";
 import type { ConfigReader } from "../src/config/reader.ts";
 import { ExecutionError } from "../src/executor/errors.ts";
 import { CredentialRefresher } from "../src/executor/helps/credential-refresh.ts";
@@ -1969,7 +1970,7 @@ describe("free usage metering (ADR 0042)", () => {
 
     const billing = {
       COMMISSARY_MODE: "cloud",
-      CONTROL_PLANE: { getByName: () => ({ billing: () => part }) },
+      CONTROL_PLANE: { getByName: () => fakeControlPlaneStub({ billing: part }) },
       PLATFORM: {
         getByName: () => ({
           getOrgById: async () => ({ slug: "acme" }),

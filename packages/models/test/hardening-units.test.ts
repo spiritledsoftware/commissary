@@ -4,6 +4,7 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { notAppliedSettings } from "../src/config/not-applied.ts";
 import { sha256Hex } from "@commissary/core";
+import { controlPlaneStub } from "@commissary/state";
 import { sha256Hex as oauthSha256Hex } from "../src/oauth/encoding.ts";
 import { loadConfig } from "./support/pipeline.ts";
 
@@ -54,7 +55,9 @@ describe("notAppliedSettings", () => {
   });
 
   it("is reported by the config import", async () => {
-    const result = await env.CONTROL_PLANE.getByName(`hardening-${crypto.randomUUID().slice(0, 8)}`)
+    const result = await controlPlaneStub(
+      env.CONTROL_PLANE.getByName(`hardening-${crypto.randomUUID().slice(0, 8)}`),
+    )
       .models()
       .importConfig(GO_CONFIG, "test");
 

@@ -4,7 +4,8 @@
 // what the last attempt said, and a Claude client reads the reset in the message.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 
 const SHORT_KEY = "sk-pool-short-0001";
 
@@ -38,7 +39,7 @@ const realFetch = globalThis.fetch;
 
 const calls: string[] = [];
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 /** The request bodies these tests send: a Claude Messages or an OpenAI chat request. */
 interface ChatBody {
@@ -78,16 +79,14 @@ beforeAll(async () => {
     );
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) =>
-    part.importConfig(yaml(SHORT_KEY, LONG_KEY), "test"),
-  );
+  const stored = await controlPlane().models().importConfig(yaml(SHORT_KEY, LONG_KEY), "test");
 
   expect(stored.ok).toBe(true);
 });
 
 afterAll(async () => {
   globalThis.fetch = realFetch;
-  await withModelsPart(controlPlane(), (part) => part.importConfig("", "test"));
+  await controlPlane().models().importConfig("", "test");
 });
 
 describe("the terminal 429 of a cooling pool", () => {
@@ -129,9 +128,9 @@ describe("the terminal 429 of a cooling pool", () => {
   });
 
   it("carries the same reset on the stream path, before any chunk", async () => {
-    const stored = await withModelsPart(controlPlane(), (part) =>
-      part.importConfig(yaml(STREAM_SHORT_KEY, STREAM_LONG_KEY), "test"),
-    );
+    const stored = await controlPlane()
+      .models()
+      .importConfig(yaml(STREAM_SHORT_KEY, STREAM_LONG_KEY), "test");
 
     expect(stored.ok).toBe(true);
     calls.length = 0;

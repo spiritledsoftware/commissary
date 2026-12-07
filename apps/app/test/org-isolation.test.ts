@@ -303,7 +303,7 @@ const isoViewer = (org: IsolationOrg) => ({ member: memberIds.get(org.slug), adm
 
 /** The upstream session a call of the tool of `name` is in, through `org`'s Tools part; none without the toolkit. */
 const sessionOf = async (org: IsolationOrg, name: string): Promise<string | undefined> => {
-  const called = await env.CONTROL_PLANE.getByName(org.id)
+  const called = await controlPlaneOf(env, org.id)
     .tools()
     .callTool(isoViewer(org), { name: `${toolkitName(name)}_session` }, OUTBOUND);
 
@@ -343,14 +343,14 @@ const sandboxGrants = new Map<string, { readonly id: string; readonly revision: 
 /** The sandbox toolkit as an org admin of `org` sees it. */
 const sandboxToolkitOf = async (org: IsolationOrg) =>
   (
-    await env.CONTROL_PLANE.getByName(org.id)
+    await controlPlaneOf(env, org.id)
       .tools()
       .listToolkits({ ...isoViewer(org), admin: true })
   ).toolkits.find((toolkit) => toolkit.id === "sandbox");
 
 /** Sets `org`'s sandbox network ceiling, as an org admin. */
 const setCeiling = async (org: IsolationOrg, network: SandboxNetwork) =>
-  await env.CONTROL_PLANE.getByName(org.id)
+  await controlPlaneOf(env, org.id)
     .tools()
     .updateToolkit(
       { ...isoViewer(org), admin: true },
@@ -367,7 +367,7 @@ const sandboxCall = async (
   name: string,
   args: Record<string, string>,
 ): Promise<Record<string, unknown> | undefined> => {
-  const called = await env.CONTROL_PLANE.getByName(org.id)
+  const called = await controlPlaneOf(env, org.id)
     .tools()
     .callTool(isoViewer(org), { name, arguments: args, principalId: "iso" }, OUTBOUND);
 
@@ -862,7 +862,7 @@ const STORES: ReadonlyArray<StoreCase> = [
   // org's value as its argument; the call waits for them (the caller is its approver), and each finds its own only.
   storeCase("controlplane: pending approvals", {
     write: async (org, name, value) => {
-      const tools = env.CONTROL_PLANE.getByName(org.id).tools();
+      const tools = controlPlaneOf(env, org.id).tools();
       const admin = { ...isoViewer(org), admin: true };
 
       const added = await tools.addToolkit(
@@ -905,9 +905,7 @@ const STORES: ReadonlyArray<StoreCase> = [
       if (called.outcome !== "pending") throw new Error(`the call came to ${called.outcome}`);
     },
     read: async (org, name) => {
-      const { approvals } = await env.CONTROL_PLANE.getByName(org.id)
-        .tools()
-        .listApprovals(isoViewer(org));
+      const { approvals } = await controlPlaneOf(env, org.id).tools().listApprovals(isoViewer(org));
 
       const found = approvals.find((approval) => approval.toolkit.name === toolkitName(name));
       const value = found?.arguments?.["value"];
@@ -941,7 +939,7 @@ const STORES: ReadonlyArray<StoreCase> = [
       ).toBe(200);
 
       // Started by the org's member, as an org admin: only a member starts (and finishes) a sign-in.
-      const started = await env.CONTROL_PLANE.getByName(org.id)
+      const started = await controlPlaneOf(env, org.id)
         .tools()
         .startSignIn(
           { ...isoViewer(org), admin: true },
@@ -981,7 +979,7 @@ const STORES: ReadonlyArray<StoreCase> = [
   // and a later call goes on in its own org's session.
   storeCase("controlplane: upstream MCP sessions", {
     write: async (org, name, value) => {
-      const plane = env.CONTROL_PLANE.getByName(org.id);
+      const plane = controlPlaneOf(env, org.id);
 
       await plane.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
@@ -1011,7 +1009,7 @@ const STORES: ReadonlyArray<StoreCase> = [
     },
     after: async (shared) => {
       for (const org of shared)
-        await env.CONTROL_PLANE.getByName(org.id).setMembershipSettings({
+        await controlPlaneOf(env, org.id).setMembershipSettings({
           privateCredentials: false,
           privateToolkits: false,
         });
@@ -1100,7 +1098,7 @@ const STORES: ReadonlyArray<StoreCase> = [
   // crawl tools: the case logs and reads the crawls in each org's ControlPlane as the Tools part does.
   storeCase("controlplane: browser crawls", {
     write: async (org, name, value) => {
-      await runInDurableObject(env.CONTROL_PLANE.getByName(org.id), (_instance, state) => {
+      await runInDurableObject(controlPlaneOf(env, org.id), (_instance, state) => {
         new BrowserCrawlStore(state.storage.sql).started({
           id: name,
           toolkitId: "browser",
@@ -1111,7 +1109,7 @@ const STORES: ReadonlyArray<StoreCase> = [
       });
     },
     read: async (org, name) =>
-      await runInDurableObject(env.CONTROL_PLANE.getByName(org.id), (_instance, state) => {
+      await runInDurableObject(controlPlaneOf(env, org.id), (_instance, state) => {
         const crawls = new BrowserCrawlStore(state.storage.sql);
 
         return ["org1", "org2", "org3"].find((value) =>
@@ -1141,7 +1139,7 @@ const STORES: ReadonlyArray<StoreCase> = [
   // same file; every org then reads that file in every session opened under the name, and gets into its own only.
   storeCase("controlplane: sandbox sessions", {
     write: async (org, name, value) => {
-      const tools = env.CONTROL_PLANE.getByName(org.id).tools();
+      const tools = controlPlaneOf(env, org.id).tools();
 
       const granted = await tools.writeGrant(
         {
@@ -1181,7 +1179,7 @@ const STORES: ReadonlyArray<StoreCase> = [
         const grant = sandboxGrants.get(org.id);
 
         if (grant !== undefined)
-          await env.CONTROL_PLANE.getByName(org.id)
+          await controlPlaneOf(env, org.id)
             .tools()
             .writeGrant({ id: grant.id, revision: grant.revision, value: null }, "iso");
       }

@@ -9,6 +9,8 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { controlPlaneStub } from "@commissary/state";
+import { inObjectPart, runInControlPlane } from "@commissary/state/testing";
 import { browserSessionStub } from "../src/browser/session-object.ts";
 import { IDLE_TIMEOUT_MS } from "../src/browser/session-tools.ts";
 import { COMPUTER_IDLE_MS } from "../src/sandbox/cloudflare/computer.ts";
@@ -72,7 +74,7 @@ const planOrg = async (
   plan: "free" | "payg" = "free",
 ) => {
   const name = crypto.randomUUID();
-  const stub = namespace.getByName(name);
+  const stub = controlPlaneStub(namespace.getByName(name));
 
   const member = async (email: string, role: string) => {
     const added = await stub.addMember({ email, role }, OWNER, "test");
@@ -91,8 +93,8 @@ const planOrg = async (
   const clock = await Effect.runPromise(Effect.scoped(TestClock.make()));
 
   await Effect.runPromise(clock.setTime(testClockStart()));
-  await runInDurableObject(stub, (instance, state) => {
-    instance.tools().useClock(clock);
+  await runInControlPlane(stub, (instance, state) => {
+    inObjectPart(instance, "tools").useClock(clock);
     state.storage.kv.put(PLANS_ON, true);
   });
   (await sessionClass()).clock = clock;
@@ -518,7 +520,7 @@ describe("calls the plan does not count", () => {
 
   /** An org of the plain ControlPlane (plans on) with a toolkit `github` whose write tools wait for approval. */
   const approvalOrg = async (approver: "caller" | "bob") => {
-    const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+    const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
     const member = async (email: string, role: string) => {
       const added = await stub.addMember({ email, role }, OWNER, "test");
@@ -694,7 +696,7 @@ describe("calls the plan does not count", () => {
   });
 
   it("a call whose credential could not sign in is taken back", async () => {
-    const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+    const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
     const admin = { member: "m-admin", admin: true };
 
     await runInDurableObject(stub, (_instance, state) => state.storage.kv.put(PLANS_ON, true));

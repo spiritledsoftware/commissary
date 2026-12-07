@@ -4,25 +4,15 @@
  *
  * {@link controlPlaneOf} is the only place that turns an org into a ControlPlane stub.
  */
-import { Schema } from "effect";
-import { OrgId } from "@commissary/core";
+import type { OrgId } from "@commissary/core";
+import { type ControlPlaneStub, controlPlaneStub } from "./control-plane-stub.ts";
 
 /**
- * The ControlPlane of `org`: its Durable Object is named by the org id. The stub has the type of the caller's view of
- * `CONTROL_PLANE` (`StateEnv`, `ModelsEnv`).
+ * The ControlPlane of `org`: its Durable Object is named by the org id and wrapped with {@link controlPlaneStub} so
+ * area part calls (`stub.models().x()`, `stub.tools().x()`, `stub.billing().x()`) dispatch through a single plain-data
+ * `invokePart` RPC call. The stub has the type of the caller's view of `CONTROL_PLANE` (`StateEnv`, `ModelsEnv`, …).
  */
 export const controlPlaneOf = <T extends Rpc.DurableObjectBranded>(
   env: { readonly CONTROL_PLANE: DurableObjectNamespace<T> },
   org: OrgId,
-): DurableObjectStub<T> => env.CONTROL_PLANE.getByName(org);
-
-/**
- * The org a ControlPlane serves, from its Durable Object id. Every ControlPlane is reached by name
- * ({@link controlPlaneOf}), so an object without an org id as its name is a bug: it throws rather than serving `global`
- * (whose keys and deployment settings another org must never get).
- */
-export const orgOfControlPlane = (id: DurableObjectId): OrgId => {
-  if (id.name !== undefined && Schema.is(OrgId)(id.name)) return id.name;
-
-  throw new Error(`ControlPlane ${id.toString()} is not named by an org id`);
-};
+): ControlPlaneStub<T> => controlPlaneStub(env.CONTROL_PLANE.getByName(org));

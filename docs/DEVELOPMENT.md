@@ -160,8 +160,11 @@ computer then reads as not running, so counts toward no ceiling).
 A deploy of the state Worker resets its Durable Objects, and the calls in flight fail with "Durable Object reset because
 its code was updated." The app and the API Worker retry such a call once, on a new stub (`retryOnCodeUpdate`,
 `packages/state/src/code-update-retry.ts`, applied to the `env` in each `src/index.ts`); a call cut off by the reset
-may have stored its writes before, so it may run twice. Only chains are retried: a call on a result the caller awaited
-(`await stub.models()`) goes to the runtime's own stub, so call through the chain (`stub.models().x()`). So a `callTool`
+may have stored its writes before, so it may run twice. ControlPlane part calls (`controlPlaneOf(env, org).models().x()`)
+dispatch as single plain-data `invokePart` RPC calls (no `RpcTarget` stub crosses the boundary), so every part call is
+retried on a fresh stub; for the expand-then-contract rollout, `composeControlPlane` temporarily keeps a legacy
+`ControlPlane.prototype[name]` `RpcTarget` shim (invisible to TypeScript, removed in the follow-up release) so older
+caller Workers keep answering while `State` deploys ahead of them. So a `callTool`
 retried after a reset may count once more toward the plan's free usage (#241) than the call made: the count and the work
 are not one atomic step across the reset, as a Spend charge is not either.
 
@@ -267,13 +270,14 @@ are not one atomic step across the reset, as a Spend charge is not either.
 - `packages/state` (`@commissary/state`): the org-wide state on Durable Objects (#134, #149). The ControlPlane's org-wide
   base (`src/control-plane.ts`) and its stores (`src/members`, `src/api-keys`, `src/management-keys`, `src/sso`,
   `src/secrets`, the `SessionState` instances), `composeControlPlane` (`src/compose.ts`: the base with the areas' parts,
-  each reached through a method of its name, `stub.models().x()`), the Platform registry (`src/platform`), the
+  plain internal classes invoked via `invokePart`) and its client stub proxy (`src/control-plane-stub.ts`:
+  `controlPlaneStub` / `controlPlaneOf`, `stub.models().x()`), the Platform registry (`src/platform`), the
   general-purpose lease store (`src/lease.ts`), `SessionState` (`src/session-state`: class, client, protocol, engine),
-  the stub helpers (`controlPlaneOf`, `platformOf`, `currentControlPlane`, the management routes' `controlPlane` and
+  the stub helpers (`controlPlaneOf`, `controlPlaneStub`, `platformOf`, `currentControlPlane`, the management routes' `controlPlane` and
   body readers), the retry on a code-update reset (`retryOnCodeUpdate`) and the one `AuthDirectory` adapter, all behind the one export `.`; `./spend` holds
   Spend limits (`src/spend`: model, calendar, store, ledger, the `SpendService` the base owns; pure, so Node.js tests
   import it too); `./testing` holds the workerd test helpers
-  (`tablesOf`, `storedText`, `alarmOf`, `withPart`, `ORG_WIDE_TABLES`, and the in-memory Spend book `MemorySpendBook`
+  (`tablesOf`, `storedText`, `alarmOf`, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`, `ORG_WIDE_TABLES`, and the in-memory Spend book `MemorySpendBook`
   with `limit` and `USD`). It reads its bindings through `StateEnv` and its
   classes' settings from `StateObjectEnv`, and may import `@commissary/auth`, `@commissary/core`,
   `@commissary/contract`, `@commissary/json` and `effect` only: nothing from an area's code or `apps/`.
@@ -401,10 +405,9 @@ stays with that Worker.
   with the Billing part) with the Platform registry and SessionState, on real SQLite storage; the bindings are in
   `test/env.d.ts`, and the rate-limit bindings are not bound in `vitest.config.ts` (tests inject their own). Models' client API harnesses put the routes behind
   `@commissary/auth`'s client gate (`test/support/client-gate.ts`), not the Worker's. The panel's and the other
-  packages' tests run in Node.js. A test
-  that restarts a ControlPlane (`evictDurableObject`) first disposes of every stub of a part it holds
-  (`withPart(stub.models(), …)` from `@commissary/state/testing`); a pipelined call (`stub.models().x()`) leaves one
-  held until the test ends, and the eviction never finishes. `@commissary/tools` has two projects the same way:
+  packages' tests run in Node.js. A test that restarts a ControlPlane uses `evictControlPlane(stub)` from
+  `@commissary/state/testing` (unwrapping the client-side `controlPlaneStub` proxy for workerd's `evictDurableObject`;
+  no part-stub disposal is needed since area parts are not `RpcTarget`s). `@commissary/tools` has two projects the same way:
   `tools-unit` (`test/unit/`, Node.js) and `tools` (workerd, `packages/tools/test/worker.ts`: state's base composed
   with the Tools part only, and three more ControlPlanes whose browser toolkit runs on a fake Browser Run binding or a
   fake second browser provider, or that gains the fake binding when a test restarts it, the browser sessions'
@@ -428,7 +431,7 @@ stays with that Worker.
 - **Shared helpers.** A package whose fixtures or helpers its dependants' tests need exports them as `./testing`
   (`test/testing.ts`), e.g. `@commissary/translation/testing` (the thinking and token fixtures, the structural JSON
   comparison, the golden translator harness), `@commissary/state/testing` (a Durable Object's tables, rows and alarm,
-  the ControlPlane's org-wide tables, `withPart`), `@commissary/models/testing` (the pipeline harness, the recording
+  the ControlPlane's org-wide tables, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`), `@commissary/models/testing` (the pipeline harness, the recording
   `HttpClient`, the ControlPlane and usage helpers, and the constants and modules the Worker's tests seed Models
   with) or `@commissary/billing/testing` (an org's plan and month's count set and read through the part, the free
   usage and ceiling constants, `resetBillingCaches`, `startPayAsYouGo`, a billing provider that answers from memory

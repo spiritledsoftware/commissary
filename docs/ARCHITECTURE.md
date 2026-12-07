@@ -202,8 +202,8 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   only when their own code changed (Alchemy uploads a Worker again only when its bundle changes). A call cut off by
   that restart ("Durable Object reset because its code was updated") is sent once more on a new stub: both Workers wrap
   the namespaces of each invocation's `env` (`retryOnCodeUpdate`, `state/code-update-retry.ts`), and the wrapped stubs
-  still send each call when it is made and a pipelined `stub.models().x()` in one round trip; the retry replays the
-  chain from a new stub. State RPC changes are expand-then-contract (`docs/DEVELOPMENT.md`). The namespaces moved from
+  still send each call when it is made (a ControlPlane part call `stub.models().x()` dispatches a single plain-data
+  `invokePart` RPC call); the retry replays it from a new stub. State RPC changes are expand-then-contract (`docs/DEVELOPMENT.md`). The namespaces moved from
   the app Worker with every stored object (`transferredFrom`, `docs/DEPLOY.md`). Under `alchemy dev` the other Workers
   do not bind the namespaces: the dev registry would reach the state Worker's objects by hex id, without the name a
   ControlPlane learns its org from ([cloudflare/workerd#7286](https://github.com/cloudflare/workerd/issues/7286)).
@@ -246,20 +246,21 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   - **Base and parts** (#134 "How an area's ControlPlane part works", #148, #149): the class `ControlPlane`
     (`apps/state/src/control-plane.ts`) is the org-wide base (`state/control-plane.ts`: members, teams, service tokens, the
     membership index and settings, API keys, management keys, SSO, `SessionState` instances, the org's data key)
-    composed (`composeControlPlane`, `state/compose.ts`, which gives each part a method of its name) with the Models part (`models/control-plane-part.ts`: config, credentials, selection, refresh, grants,
+    composed (`composeControlPlane`, `state/compose.ts`) with the Models part (`models/control-plane-part.ts`: config, credentials, selection, refresh, grants,
     quota, reset grants, OAuth logins; it checks and charges Spend limits through the base's, `core.spend`), the Billing part (`billing/part.ts`: the plan and the
     free-usage counters, `stub.billing().admit(…)`; see "Billing") and the Tools part (`tools/control-plane-part.ts`:
-    toolkits, their credentials, tool lists, overrides and prices; see "Tools"). A part is an `RpcTarget` constructed once per object with the
-    base's in-object view (`OrgCore`: org id, member and team lookups, data key, the alarm), creates its own tables and
-    is reached through a method, `stub.models().pick(…)`: one pipelined round trip. A getter (`stub.models.pick(…)`) was
-    the first plan; vitest-pool-workers answers a getter of a Durable Object stub with a function, so the pipelined call
-    fails there (it works in plain workerd). The base imports nothing from Models code (it lives in `@commissary/state`,
+    toolkits, their credentials, tool lists, overrides and prices; see "Tools"). Each part is an ordinary internal class
+    (not an `RpcTarget`) constructed once per object with the base's in-object view (`OrgCore`: org id, member and team
+    lookups, data key, the alarm), creates its own tables, and is invoked through `OrgControlPlane.invokePart(part, method, args)`,
+    a single plain-data RPC call (`rpcCallCount: 1`). `controlPlaneOf` / `controlPlaneStub` (`state/control-plane-stub.ts`) wraps the Durable Object stub
+    in a lightweight client-side Proxy so callers write `stub.models().pick(…)`, `stub.tools().x(…)` and `stub.billing().admit(…)`
+    without ever returning or leaking an `RpcTarget` stub across the Durable Object boundary (while `composeControlPlane` temporarily keeps an untyped legacy `ControlPlane.prototype[name]` `RpcTarget` shim for one release per expand-then-contract). The base imports nothing from Models code (it lives in `@commissary/state`,
     which imports nothing from `apps/`); it tells the part what changed in the org (`ControlPlanePart`: a member left, a team was deleted,
     API keys were deleted, …), calls its `wipe()` from `wipeOrg`, seals its plain-text secrets on the first start, and
     owns the object's one alarm: each part reports its next wake-up, the alarm is set to the earliest and calls the parts
     that are due (a part not heard from since the object started is called too). Tables and storage are the same as
-    before the split. A test that evicts a ControlPlane first disposes of any stub of the part it holds: a held stub
-    keeps `evictDurableObject` from finishing.
+    before the split. Because no `RpcTarget` stub crosses the RPC boundary, a test that evicts a ControlPlane
+    (`evictControlPlane` from `@commissary/state/testing`) needs no manual part-stub disposal.
 - **Org-scoped names**: everything the Worker derives for an org outside its ControlPlane is named per org with
   `orgScopedName(org, name)`: unchanged for `global` (so existing KV entries, SessionState instances and live sessions
   survive the upgrade), `org.<org>.<name>` for any other org. That covers the SessionState addresses (the store name),

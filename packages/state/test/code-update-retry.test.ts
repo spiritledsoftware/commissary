@@ -1,10 +1,16 @@
 // A caller's calls to the state Worker are retried once when a deploy of its code resets the Durable Object
-// (`retryOnCodeUpdate`, ADR 0030, #128). The wrapped stubs are checked on the test Worker's real ControlPlane (calls and
-// pipelined part calls answer as the runtime's do) and on fake stubs whose first calls fail as a reset does.
+// (`retryOnCodeUpdate`, ADR 0030, #128). The wrapped stubs are checked on the test Worker's real ControlPlane (direct
+// and `invokePart` part calls answer as the runtime's do) and on fake stubs whose first calls fail as a reset does.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { OrgId } from "@commissary/core";
-import { isCodeUpdateReset, retryingNamespace, retryOnCodeUpdate } from "../src/index.ts";
+import {
+  controlPlaneOf,
+  controlPlaneStub,
+  isCodeUpdateReset,
+  retryingNamespace,
+  retryOnCodeUpdate,
+} from "../src/index.ts";
 
 const RESET = "Durable Object reset because its code was updated.";
 
@@ -78,25 +84,69 @@ describe("isCodeUpdateReset", () => {
 });
 
 describe("a stub of a retrying namespace", () => {
-  it("answers calls and pipelined part calls of the real ControlPlane, with the stub's own id and name", async () => {
+  it("answers calls and part calls of the real ControlPlane, with the stub's own id and name", async () => {
     const org = freshOrg();
     const namespace = retryingNamespace(env.CONTROL_PLANE);
-    const stub = namespace.getByName(org);
+    const stub = controlPlaneStub(namespace.getByName(org));
 
     expect(await stub.dummy().add("a")).toBe(1);
     expect(await stub.dummy().addLater("b")).toBe(2);
     const part = stub.dummy();
     expect(await part.list()).toEqual(["a", "b"]);
-    expect(await env.CONTROL_PLANE.getByName(org).dummy().list()).toEqual(["a", "b"]);
+    expect(await controlPlaneOf(env, org).dummy().list()).toEqual(["a", "b"]);
     expect(stub.name).toBe(org);
     expect(stub.id.equals(env.CONTROL_PLANE.idFromName(org))).toBe(true);
     expect(namespace.idFromName(org).equals(env.CONTROL_PLANE.idFromName(org))).toBe(true);
   });
 
   it("passes other failures of the real ControlPlane on unchanged", async () => {
-    const stub = retryingNamespace(env.CONTROL_PLANE).getByName(freshOrg());
+    const stub = controlPlaneStub(retryingNamespace(env.CONTROL_PLANE).getByName(freshOrg()));
 
     await expect(settled(stub.dummy().fail("the part failed"))).rejects.toThrow("the part failed");
+  });
+
+  it("retries controlPlaneStub part calls once on a code-update reset via invokePart", async () => {
+    const calls: FakeCall[] = [];
+    let stubs = 0;
+
+    const namespace = {
+      getByName: (name: string) => {
+        stubs += 1;
+        const stubNo = stubs;
+
+        return {
+          name,
+          invokePart: (part: string, method: string, args: ReadonlyArray<string>) => {
+            calls.push({ stub: stubNo, method: `${part}.${method}`, args });
+
+            return stubNo === 1
+              ? Promise.reject(new Error(RESET))
+              : Promise.resolve(`${stubNo}:${args.join(",")}`);
+          },
+        };
+      },
+    };
+
+    interface FakeControlPlane {
+      invokePart(part: string, method: string, args: ReadonlyArray<string>): Promise<string>;
+    }
+
+    const retrying = retryingNamespace(
+      namespace as unknown as DurableObjectNamespace<FakeControlPlane & Rpc.DurableObjectBranded>,
+    );
+
+    const wrapped = controlPlaneStub(retrying.getByName("org")) as unknown as {
+      dummy(): { add(x: string): Promise<string> };
+    };
+
+    expect(await wrapped.dummy().add("a")).toBe("2:a");
+    expect(await wrapped.dummy().add("b")).toBe("2:b");
+    expect(stubs).toBe(2);
+    expect(calls).toEqual([
+      { stub: 1, method: "dummy.add", args: ["a"] },
+      { stub: 2, method: "dummy.add", args: ["a"] },
+      { stub: 2, method: "dummy.add", args: ["b"] },
+    ]);
   });
 
   it("sends a call when it is made, before anything awaits it", async () => {
@@ -175,6 +225,6 @@ describe("retryOnCodeUpdate", () => {
     expect(wrapped.CONTROL_PLANE).not.toBe(env.CONTROL_PLANE);
     expect(wrapped.PLATFORM).not.toBe(env.PLATFORM);
     expect(wrapped.SESSION_STATE).not.toBe(env.SESSION_STATE);
-    expect(await wrapped.CONTROL_PLANE.getByName(freshOrg()).dummy().add("a")).toBe(1);
+    expect(await controlPlaneOf(wrapped, freshOrg()).dummy().add("a")).toBe(1);
   });
 });

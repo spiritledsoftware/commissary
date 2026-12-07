@@ -6,7 +6,6 @@ import { claudeFile, controlPlane } from "./support/control-plane.ts";
 import { DEFAULT_GRANT } from "../src/grants/grant.ts";
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { restart } from "./support/secrets.ts";
-import { withModelsPart } from "./support/models-part.ts";
 
 const freshOrg = () => OrgId.make(`grants-${crypto.randomUUID().slice(0, 8)}`);
 
@@ -16,9 +15,7 @@ type Stub = ReturnType<typeof controlPlane>;
 const newOrg = async (): Promise<Stub> => {
   const stub = controlPlane(freshOrg());
 
-  await withModelsPart(stub, (part) =>
-    part.importAuthFile("new-a.json", claudeFile(), {}, FULL_ACCESS),
-  );
+  await stub.models().importAuthFile("new-a.json", claudeFile(), {}, FULL_ACCESS);
 
   return stub;
 };
@@ -48,28 +45,28 @@ describe("a new org", () => {
   it("is seeded once: restarting changes neither the grant nor its revision", async () => {
     const stub = await newOrg();
 
-    const first = await withModelsPart(stub, (part) => part.grantEntries());
+    const first = await stub.models().grantEntries();
 
     for (let restarts = 0; restarts < 2; restarts += 1) {
       await restart(stub);
 
-      expect(await withModelsPart(stub, (part) => part.grantEntries())).toEqual(first);
+      expect(await stub.models().grantEntries()).toEqual(first);
     }
   });
 
   it("does not bring back a default grant an org admin removed", async () => {
     const stub = await newOrg();
 
-    const [initial] = (await withModelsPart(stub, (part) => part.grantEntries())).grants;
+    const [initial] = (await stub.models().grantEntries()).grants;
 
     expect(initial).toBeDefined();
 
-    const removed = await withModelsPart(stub, (part) =>
-      part.writeGrant(
+    const removed = await stub
+      .models()
+      .writeGrant(
         { id: initial?.id ?? "", revision: initial?.revision ?? 0, value: null },
         "admin-1",
-      ),
-    );
+      );
 
     expect(removed.ok).toBe(true);
 

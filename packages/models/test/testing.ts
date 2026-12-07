@@ -18,8 +18,6 @@ export { authIndexOf, emptyKeyAuthIndexOf, unkeyedAuthIndexOf } from "./support/
 
 export { documentText, mdModel } from "./support/models-dev.ts";
 
-export { withModelsPart } from "./support/models-part.ts";
-
 export { jsonResponse, loadConfig, makePipeline, postJson } from "./support/pipeline.ts";
 
 export { makePool, MemoryPoolStore } from "./support/pool.ts";
