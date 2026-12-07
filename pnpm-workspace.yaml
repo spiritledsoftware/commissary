@@ -20,7 +20,7 @@ catalog:
   # Vite+ (ADR 0049, ADR 0051). vite-plus 1.7.0 depends on Vitest 5.1.0, but the workerd tests are held at Vitest 5.0.x
   # (docs/DEVELOPMENT.md, "Dependency notes"; the overrides below). `vite` is Vite+'s core under Vite's name.
   vite: npm:@voidzero-dev/vite-plus-core@8.3.8000
-  vite-plus: 1.7.0
+  vite-plus: 1.8.0
   vitest: 5.0.5
 
 # The packages whose install scripts run. esbuild and workerd fetch their platform binaries.
