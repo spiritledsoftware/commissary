@@ -72,8 +72,7 @@ Billing guards (`apps/api` today) in its `src/env.d.ts` and `vitest.config.ts`. 
 into `packages/tools/vitest.config.ts` the same way. Its ControlPlane part reads the optional `BROWSER` (Browser Run,
 #212) from the state Worker's env (`ToolsPartEnv`, which `apps/state/src/env.d.ts` includes), as the Models part reads
 `ModelsPartEnv`; the app Worker binds it too, for `/me` only (`AppBindings`). No test config binds it: the Tools test
-Worker hands its part a fake (`packages/tools/test/worker.ts`), and an app test that needs it passes one
-(`fakeBrowserRun`). The part and the sandbox's `SandboxSession` objects also read `LOADER` (the Worker Loader) and
+Worker hands its part a fake (`packages/tools/test/worker.ts`). The part and the sandbox's `SandboxSession` objects also read `LOADER` (the Worker Loader) and
 `SANDBOX_SESSION` (#222), which every state Worker binds; Miniflare runs both, so the Tools, app and API test configs
 bind them (`workerLoaders`, a Durable Object namespace) and their test Workers export `SandboxSession`,
 `SandboxEgress` and `WorkspaceServiceProxy` beside the ControlPlane.
@@ -233,10 +232,9 @@ are not one atomic step across the reset, as a Spend charge is not either.
   lists) and its org-deletion step. Three entry points like Models': `./api` (the API Worker's: cron tasks, `ToolsEnv`),
   `./management` (the app Worker's) and `./state` (the state Worker's: `ToolsPart` and the browser sessions' Durable
   Object, `BrowserSession`, and the sandbox's `SandboxSession`, `SandboxEgress` and `WorkspaceServiceProxy`);
-  `./testing` serves fake MCP servers to the Worker's tests (`fakeMcpServer`, `serveFakeMcpServers`), a fake Browser Run
-  binding (`fakeBrowserRun`) and the browser sessions' object over a fake provider's browsers (`FakeBrowserSession`,
-  `browserSessionStub`), and holds Tools' usage writer (`insertToolCallRecord`), with which other tests seed tool calls'
-  records. `browser` holds the browser toolkit (#212) and its sessions (#213), `sandbox` the sandbox toolkit (#222),
+  `./testing` serves fake MCP servers to the Worker's tests (`fakeMcpServer`, `serveFakeMcpServers`), the browser
+  sessions' object over a fake provider's browsers (`FakeBrowserSession`, `browserSessionStub`), and Tools' usage
+  writers (`insertToolCallRecord`, `insertSessionRecord`), with which other tests seed tool calls' records. `browser` holds the browser toolkit (#212) and its sessions (#213), `sandbox` the sandbox toolkit (#222),
   `catalog` the toolkit catalog (#207); one more export serves Node.js code, `./integrations-sh` (the integrations.sh
   trim, for `tools/sync-integrations-sh-catalog.ts`). It reads its bindings through `ToolsEnv` (`CONTROL_PLANE`,
   `PLATFORM`, `APP_DOMAIN`, `USAGE`, the usage database its tool calls' records go into, and `CACHE`, where the toolkit
@@ -277,7 +275,7 @@ are not one atomic step across the reset, as a Spend charge is not either.
   body readers), the retry on a code-update reset (`retryOnCodeUpdate`) and the one `AuthDirectory` adapter, all behind the one export `.`; `./spend` holds
   Spend limits (`src/spend`: model, calendar, store, ledger, the `SpendService` the base owns; pure, so Node.js tests
   import it too); `./testing` holds the workerd test helpers
-  (`tablesOf`, `storedText`, `alarmOf`, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`, `ORG_WIDE_TABLES`, and the in-memory Spend book `MemorySpendBook`
+  (`tablesOf`, `storedText`, `alarmOf`, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`, and the in-memory Spend book `MemorySpendBook`
   with `limit` and `USD`). It reads its bindings through `StateEnv` and its
   classes' settings from `StateObjectEnv`, and may import `@commissary/auth`, `@commissary/core`,
   `@commissary/contract`, `@commissary/json` and `effect` only: nothing from an area's code or `apps/`.
@@ -335,8 +333,8 @@ and `/models` endpoints"). Three things are checked in under `packages/models/sr
   of `packages/models/src/registry/catalog-additions.ts`. A wrong value for a model models.dev lists is fixed at models.dev, not overridden here.
 - `codex_client_models.json`: the Codex client catalog, kept in its own format.
 
-`packages/models/test/unit/catalog-build.test.ts` checks the trim, the build, the additions' rules and that every id the Go server served is
-still served.
+`packages/models/test/unit/catalog-build.test.ts` checks that the bundled catalog builds cleanly, includes every
+models.dev provider, and preserves every pinned Go model id and runtime field.
 
 ## Toolkit catalog
 
@@ -358,8 +356,9 @@ additions. Three files are checked in under `packages/tools/src/catalog/`:
   `packages/tools/src/catalog/additions.ts`. Unlike a model catalog addition, a correction wins over integrations.sh: give
   its `reason`, and offer it upstream (an issue or pull request of `UsefulSoftwareCo/integrations`) named in `upstream`.
 
-`packages/tools/test/unit/toolkit-catalog.test.ts` checks the trim, the services, search, the credential mapping, the
-additions' rules and that everything the bundled additions name exists in the bundled catalog.
+`packages/tools/test/unit/toolkit-catalog.test.ts` checks that the bundled catalog decodes, that everything the bundled
+additions name exists in the bundled catalog, and that managed OAuth apps only bind `TOOLKIT_OAUTH_*` secrets on
+Commissary Cloud.
 
 ## Control panel (`apps/web`)
 
@@ -409,16 +408,12 @@ stays with that Worker.
   `@commissary/state/testing` (unwrapping the client-side `controlPlaneStub` proxy for workerd's `evictDurableObject`;
   no part-stub disposal is needed since area parts are not `RpcTarget`s). `@commissary/tools` has two projects the same way:
   `tools-unit` (`test/unit/`, Node.js) and `tools` (workerd, `packages/tools/test/worker.ts`: state's base composed
-  with the Tools part only, and three more ControlPlanes whose browser toolkit runs on a fake Browser Run binding or a
-  fake second browser provider, or that gains the fake binding when a test restarts it, the browser sessions'
-  object over a fake provider's browsers, `test/support/fake-sessions.ts`, and two whose sandbox toolkit runs on real
-  sandbox sessions or a fake second sandbox provider). Its upstreams are fakes the tests serve by
-  replacing the isolate's `fetch`, which the ControlPlane in the same isolate calls: one routing `fetch` hands each
-  request to the fake of its origin (`test/support/fake-fetch.ts`, `serveFakeServers`; the Worker's tests install it as
-  `serveFakeMcpServers` from `@commissary/tools/testing`), fake MCP servers (`fakeMcpServer`) and fake HTTP servers for
-  OpenAPI toolkits' documents and calls and GraphQL toolkits' endpoints (`test/support/http-server.ts`,
-  `fakeHttpServer`, which records each request with its body; a fake GraphQL endpoint runs the introspection query it
-  is sent with graphql-js's `graphqlSync`).
+  with the Tools part, plus ControlPlanes with a fake Browser Run binding, the browser sessions' object over a fake
+  provider's browsers in `test/support/fake-sessions.ts`, and sandbox/computer sandbox sessions). Its upstreams are
+  fakes the tests serve by replacing the isolate's `fetch`, which the ControlPlane in the same isolate calls: one
+  routing `fetch` hands each request to the fake of its origin (`test/support/fake-fetch.ts`, `serveFakeServers`; the
+  Worker's tests install it as `serveFakeMcpServers` from `@commissary/tools/testing`) and fake MCP servers
+  (`fakeMcpServer`).
 - **Package config.** A workerd package's `vitest.config.ts` uses `cloudflareTest` with its test Worker, the deployed
   Worker's compatibility settings and the bindings its env view names; its tsconfig adds the shared Workers runtime
   types and `@cloudflare/vitest-plugin/types`. A Node.js package's `vitest.config.ts` is
@@ -429,11 +424,12 @@ stays with that Worker.
   reach every package, and a package with fewer test files than shards gets none in some. The package's tsconfig
   includes `src`, `test` and `vitest.config.ts` with Node.js types but no Workers types.
 - **Shared helpers.** A package whose fixtures or helpers its dependants' tests need exports them as `./testing`
-  (`test/testing.ts`), e.g. `@commissary/translation/testing` (the thinking and token fixtures, the structural JSON
-  comparison, the golden translator harness), `@commissary/state/testing` (a Durable Object's tables, rows and alarm,
-  the ControlPlane's org-wide tables, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`), `@commissary/models/testing` (the pipeline harness, the recording
-  `HttpClient`, the ControlPlane and usage helpers, and the constants and modules the Worker's tests seed Models
-  with) or `@commissary/billing/testing` (an org's plan and month's count set and read through the part, the free
+  (`test/testing.ts`), e.g. `@commissary/translation/testing` (the structural JSON comparison, the catalog lookup, and
+  the golden translator harness), `@commissary/state/testing` (a Durable Object's tables, rows and alarm,
+  `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`, and the in-memory Spend book),
+  `@commissary/models/testing` (the recording `HttpClient`, the ControlPlane and usage helpers, and the constants and
+  modules the Worker's tests seed Models with) or `@commissary/billing/testing` (an org's plan and month's count set and
+  read through the part, the free
   usage and ceiling constants, `resetBillingCaches`, `startPayAsYouGo`, a billing provider that answers from memory
   (`fakeBillingProvider`) and `BillingProviders` to provide it, and the test Worker's Polar settings `TEST_POLAR`). There is no test-utils package. Lint allows `@commissary/*/testing`
   imports only in `test/` folders.
@@ -473,7 +469,7 @@ and its rank files, `translator`) and `packages/models` (the others, and the tra
 `translator-executor.json`). They form their own Go module (`tools/fixturegen/go.mod`, module path under the server's so they
 may import its `internal/` packages) tied to `.repos/CLIProxyAPI` by a `replace` and the root `go.work`. Run them from the
 repository root, e.g. `go run ./tools/fixturegen/translator` (use `TZ=UTC` for the translator). The model catalogs are no
-longer generated from Go (ADR 0020): `…/registry` only records the listing fixtures, and `packages/models/test/fixtures/go-catalog-served.json`
+longer generated from Go (ADR 0020): `packages/models/test/fixtures/go-catalog-served.json`
 (the ids Go served when the catalog moved to models.dev) is pinned, it does not follow the reference checkout.
 
 The reference checkout follows upstream `main`, so regenerating after `pnpm run repos:sync` shows what changed upstream: a
@@ -481,12 +477,7 @@ fixture diff is a change to consider (port the Go change and commit the new fixt
 leave the fixture as it is), not noise to commit blindly. Some
 fixtures contain generated ids or timestamps that differ on every run; the tests mask those.
 
-`tools/fixturegen/session/testdata/throwaway-rsa-2048.pem` is a public throwaway RSA test key: the Vertex service-account
-cases need a fixed key so the fixture stays deterministic (`upstream-drift.yml` diffs regenerated fixtures). It is tied
-to no real account and must never be used for anything real. The key appears in full in
-`packages/models/test/fixtures/session.json`, so `.github/secret_scanning.yml` excludes both files from GitHub secret
-scanning; exclude them from any other scanner too. The TypeScript tests generate their own keys at runtime
-(`packages/models/test/support/vertex.ts`).
+The TypeScript tests generate their own RSA keys at runtime (`packages/models/test/support/vertex.ts`).
 
 `tools/fixturegen/UPSTREAM_COMMIT` records the reference commit the committed fixtures were generated from (the last
 ported upstream state). `tools/upstream-drift.sh` syncs the reference, regenerates every fixture, runs the tests on
@@ -520,8 +511,7 @@ version (Docker, e.g. OrbStack). Delete a cached worktree with `git -C .repos/CL
 **A ticket commits only the fixture files it owns.** A generator writes all its files at once (the translator writes one
 file per format pair, plus `translator-executor.json`), so after regenerating, commit the files the ticket names and
 restore the rest (`git checkout -- <path>`); a ticket that needs a file another ticket owns stops and says so. Two runs
-at the same commit can differ: the tests mask the generated ids, timestamps and local ports, and the Go map order of the
-model listings in `registry.json`. One known case orders its events by Go map iteration: the final item-closing
+at the same commit can differ: the tests mask the generated ids, timestamps and local ports. One known case orders its events by Go map iteration: the final item-closing
 events of `stream: interleaved patch and function calls` (`translator/openai-response-claude-apply-patch.json`). The
 translator harness (`packages/translation/test/support/translator-fixtures.ts`, `UNORDERED_ITEM_DONE_CASES`) compares
 those events in `output_index` order, with their sequence numbers renumbered, so either order passes.
@@ -668,9 +658,8 @@ assertion that cannot be removed carries a `// SAFETY: <invariant>` comment on t
 - `@cloudflare/vitest-plugin` (successor of `@cloudflare/vitest-pool-workers`) is used because it supports vitest 5,
   which `@effect/vitest@4` requires. Vitest is held at 5.0.x (the catalog's `vitest` and the `@vitest/*` overrides): under 5.1 with the plugin, work a
   test schedules (a forked fiber's start, a timer) does not run while the test awaits RPC to the test Worker's own
-  Durable Objects, which breaks tests that let a forked task go on meanwhile (`packages/billing/test/scheduled.test.ts`),
-  and two more fail on 5.1 alone (`apps/app/test/management-batch.test.ts`: an alarm set past 2189;
-  `packages/tools/test/browser-handoff.test.ts`: an `AsyncLocalStorage`-bound call outside its request). Move it (above) once those pass on the new version; they still failed on Vitest 5.1.0 with `@cloudflare/vitest-plugin` 1.8.4. The workerd projects
+  Durable Objects, and alarms set past 2189 or `AsyncLocalStorage`-bound calls outside their request also fail on 5.1.
+  Move it (above) once those pass on the new version; they still failed on Vitest 5.1.0 with `@cloudflare/vitest-plugin` 1.8.4. The workerd projects
   also turn Vitest's file-system module cache off (`tools/vitest/workerd.ts`).
 - `alchemy` (2.0.0 beta, pinned) needs `@effect/platform-node` for its CLI, which runs on Node.js (it hands itself to
   Bun only when Bun launched it); `@distilled.cloud/cloudflare` is pinned to

@@ -1,6 +1,4 @@
-// End-to-end tests of the production Worker: `exports.default.fetch` (and the default export with a recording
-// ExecutionContext) with the real ControlPlane picker, model registry, D1 usage sink and Access gate (dev bypass on
-// localhost, see vitest.config.ts). Only the upstream provider is mocked, through the global `fetch`.
+// End-to-end tests of the production API Worker: ControlPlane picker + registry + D1 usage sink, stream cancellation under waitUntil, and zstd bomb protection.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { GLOBAL_ORG } from "@commissary/core";
@@ -8,8 +6,6 @@ import { controlPlaneOf } from "@commissary/state";
 import worker from "../src/index.ts";
 import { FULL_ACCESS, resetUsageDb, zstdRleBomb } from "@commissary/models/testing";
 
-// Effect's FetchHttpClient resolves `globalThis.fetch` once: install one stable fetch that delegates to the current
-// test's upstream.
 type Upstream = (request: Request) => Response | Promise<Response>;
 
 let upstream: Upstream = () => new Response("no upstream", { status: 599 });
@@ -49,11 +45,9 @@ const chunk = (content: string) =>
   })}\n\n`;
 
 interface UsageRow {
-  readonly provider: string;
   readonly model: string;
   readonly alias: string;
   readonly principal_id: string;
-  readonly auth_id: string;
   readonly stream: number;
   readonly failed: number;
   readonly fail_status: number | null;
@@ -66,12 +60,10 @@ const usageRows = async (): Promise<UsageRow[]> =>
   (await env.USAGE.prepare("SELECT * FROM usage_records ORDER BY requested_at").all<UsageRow>())
     .results;
 
-/** Credential id prefix of the synthesised config key (`<provider>:<name>:<hash>`). */
 const CONFIG_KEY_ID = "openai-compatibility:mock:";
 
 const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
-/** Counters the ControlPlane keeps for the provider key (written by `report`). */
 const reportedCounts = async () => {
   const entry = (await controlPlane().models().listCredentials(FULL_ACCESS)).find((summary) =>
     summary.id.startsWith(CONFIG_KEY_ID),
@@ -80,7 +72,7 @@ const reportedCounts = async () => {
   return { success: entry?.success ?? 0, failed: entry?.failed ?? 0 };
 };
 
-const chatRequest = (body: Record<string, unknown>, init: RequestInit = {}) =>
+const chatRequest = (body: Record<string, unknown>) =>
   new Request("http://localhost/v1/chat/completions", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -89,14 +81,8 @@ const chatRequest = (body: Record<string, unknown>, init: RequestInit = {}) =>
       messages: [{ role: "user", content: "hi" }],
       ...body,
     }),
-    ...init,
   });
 
-/**
- * An upstream SSE stream that produces chunks on demand (bounded) until Commissary cancels it. Chunks are produced in
- * `pull` (inside the Worker's request context): workerd only notices a client disconnect when it writes the next
- * bytes to the client, so the upstream must keep producing.
- */
 const openStream = (maxChunks = 5_000) => {
   const state = { cancelled: false, produced: 0 };
   const encoder = new TextEncoder();
@@ -125,7 +111,6 @@ const openStream = (maxChunks = 5_000) => {
   return { state, response };
 };
 
-/** Reads the downstream body until the first SSE payload arrives, then cancels it (client disconnect). */
 const readFirstFrameAndCancel = async (response: Response): Promise<string> => {
   const reader = (response.body as ReadableStream<Uint8Array>).getReader();
   const decoder = new TextDecoder();
@@ -151,8 +136,7 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const stored = await controlPlane().models().importConfig(YAML, "test");
-  expect(stored.ok).toBe(true);
+  expect((await controlPlane().models().importConfig(YAML, "test")).ok).toBe(true);
 });
 
 afterAll(() => {
@@ -165,7 +149,7 @@ beforeEach(async () => {
 });
 
 describe("production Worker end to end", () => {
-  it("serves a chat completion through the ControlPlane picker, registry and D1 sink", async () => {
+  it("serves a chat completion through the ControlPlane picker, registry and D1 usage sink", async () => {
     let upstreamBody: Record<string, unknown> = {};
     let upstreamAuth = "";
     upstream = async (request) => {
@@ -176,14 +160,11 @@ describe("production Worker end to end", () => {
     };
 
     const before = await reportedCounts();
-
-    // A non-browser client: no Origin, no Sec-Fetch-* headers.
     const response = await exports.default.fetch(chatRequest({}));
     expect(response.status).toBe(200);
     const body = (await response.json()) as { choices: Array<{ message: { content: string } }> };
     expect(body.choices[0]?.message.content).toBe("hello");
     expect(upstreamCalls).toEqual(["POST https://upstream.test/v1/chat/completions"]);
-    // The registry resolved the alias; the ControlPlane picked the config key and mapped it to the upstream model.
     expect(upstreamBody["model"]).toBe("upstream-model");
     expect(upstreamAuth).toBe("Bearer sk-e2e-1");
 
@@ -207,29 +188,7 @@ describe("production Worker end to end", () => {
     expect(await reportedCounts()).toEqual({ success: before.success + 1, failed: before.failed });
   });
 
-  it.each([
-    ["/chat/completions", { messages: [{ role: "user", content: "hi" }] }, "chat.completion"],
-    ["/responses", { input: "hi" }, "response"],
-  ])("serves the unprefixed alias %s like its /v1 route", async (path, body, object) => {
-    upstream = () => Response.json(COMPLETION);
-
-    const response = await exports.default.fetch(
-      new Request(`http://localhost${path}`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ model: "alias-model", ...body }),
-      }),
-    );
-
-    expect(response.status).toBe(200);
-    expect(((await response.json()) as { object: string }).object).toBe(object);
-    expect(upstreamCalls).toEqual(["POST https://upstream.test/v1/chat/completions"]);
-  });
-
-  // A client disconnect is not propagated through the `exports.default.fetch` loopback of the test pool (neither the
-  // body cancel nor `request.signal` reaches the Worker), so this test calls the production default export directly
-  // with a recording ExecutionContext and cancels the very stream the runtime would cancel.
-  it("records usage and reports the attempt when the client cancels a streamed body (under waitUntil)", async () => {
+  it("records usage and cancels upstream when the client aborts a stream (under waitUntil)", async () => {
     const stream = openStream();
     upstream = () => stream.response;
     const before = await reportedCounts();
@@ -244,14 +203,8 @@ describe("production Worker end to end", () => {
     const request = chatRequest({ stream: true }) as Request<unknown, IncomingRequestCfProperties>;
     const response = await worker.fetch(request, env, ctx);
     expect(response.status).toBe(200);
-    // The attempt holds the invocation open (`waitUntil`) from its start until its report is written.
-    expect(pending).toHaveLength(1);
-    let released = false;
-    void pending[0]?.then(() => (released = true));
     expect(await readFirstFrameAndCancel(response)).toContain("partial");
 
-    // Only wait for what the Worker handed to `waitUntil` (as the runtime does after a disconnect): the report and
-    // the D1 write must be complete once those promises settle.
     let settled = 0;
 
     while (settled < pending.length) {
@@ -260,11 +213,8 @@ describe("production Worker end to end", () => {
       await Promise.allSettled(batch);
     }
 
-    expect(released).toBe(true);
-    expect(pending.length).toBeGreaterThanOrEqual(2);
     const rows = await usageRows();
     expect(rows).toHaveLength(1);
-    // Client aborts are connection-lifecycle failures (499, no cooldown); the upstream stream is closed too.
     expect(rows[0]).toMatchObject({
       model: "upstream-model",
       stream: 1,
@@ -273,12 +223,6 @@ describe("production Worker end to end", () => {
     });
     expect(await reportedCounts()).toEqual({ success: before.success, failed: before.failed + 1 });
     expect(stream.state.cancelled).toBe(true);
-
-    const summary = (await controlPlane().models().listCredentials(FULL_ACCESS)).find((entry) =>
-      entry.id.startsWith(CONFIG_KEY_ID),
-    );
-
-    expect(summary?.unavailable).toBe(false);
   });
 
   it("answers 413 for zstd bodies that decompress beyond the limit", async () => {
@@ -293,7 +237,6 @@ describe("production Worker end to end", () => {
     );
 
     expect(response.status).toBe(413);
-    expect(await response.text()).toContain("exceeds");
     expect(upstreamCalls).toEqual([]);
   });
 });

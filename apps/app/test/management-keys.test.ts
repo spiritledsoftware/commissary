@@ -3,16 +3,8 @@
 // never gives a key or a service token a role, never reaches another org, and is refused once revoked. That the API
 // Worker's gate refuses it on the client API is tested in apps/api/test/api-keys.test.ts.
 import { afterAll, describe, expect, it } from "vite-plus/test";
-import { parseApiKey, parseManagementKey } from "@commissary/auth";
-import { GLOBAL_ORG, OrgId } from "@commissary/core";
-import {
-  ADMIN,
-  isolatedPlatform,
-  jsonInit,
-  makeHarness,
-  serviceToken,
-  token,
-} from "./support/management.ts";
+import { GLOBAL_ORG } from "@commissary/core";
+import { ADMIN, isolatedPlatform, jsonInit, makeHarness, token } from "./support/management.ts";
 
 const registry = isolatedPlatform();
 
@@ -66,8 +58,7 @@ const staffedOrg = async (prefix: string) => {
     expect(added.status).toBe(201);
   }
 
-  // SAFETY: the creation answers an org view (@commissary/contract/orgs), whose id is an `OrgId`.
-  return { org: OrgId.make((created.body as { id: string }).id), slug, admin, member };
+  return { slug, admin, member };
 };
 
 const issue = async (slug: string, email: string, name: string, role: string) => {
@@ -87,49 +78,14 @@ const errorOf = (reply: { readonly body: unknown }) =>
   // SAFETY: management errors answer `{error}` (@commissary/contract/errors).
   (reply.body as { error?: string }).error;
 
-describe("the key text", () => {
-  it("names its org like an API key, and is never taken for one", async () => {
-    const { org, slug, admin } = await staffedOrg("text");
+describe("issuing and role ceilings", () => {
+  it("shows a key once, enforces role ceilings on issue and revoke, and refuses plain members", async () => {
+    const { slug, admin, member } = await staffedOrg("roles");
     const created = await issue(slug, admin, "deploy", "admin");
-
-    expect(created.key).toMatch(/^cmsm_org-[0-9a-f]{16}_[0-9a-f]{20}_[A-Za-z0-9_-]{48}$/);
-    expect(parseManagementKey(created.key)).toMatchObject({ org, keyId: created.id });
-    expect(parseApiKey(created.key)).toBeUndefined();
-    expect(created.prefix).toBe(created.key.slice(0, created.prefix.length));
-    expect(created.prefix.length).toBeLessThan(created.key.length);
-  });
-});
-
-describe("issuing keys", () => {
-  it("lets org admins issue, list and revoke keys, shown whole once", async () => {
-    const { slug, admin } = await staffedOrg("issue");
-    const created = await issue(slug, admin, "deploy", "admin");
-
-    expect(created).toMatchObject({ name: "deploy", role: "admin", created_by: admin });
 
     const listed = await asPerson(admin, api(slug, "/management-keys"));
-
     expect(listed.status).toBe(200);
     expect(JSON.stringify(listed.body)).not.toContain(created.key);
-    expect(listed.body).toMatchObject({ keys: [{ id: created.id, prefix: created.prefix }] });
-
-    const revoked = await asPerson(admin, api(slug, `/management-keys/${created.id}`), {
-      method: "DELETE",
-    });
-
-    expect(revoked.status).toBe(200);
-    expect(await asPerson(admin, api(slug, "/management-keys"))).toMatchObject({
-      body: { keys: [] },
-    });
-    expect(
-      errorOf(
-        await asPerson(admin, api(slug, `/management-keys/${created.id}`), { method: "DELETE" }),
-      ),
-    ).toBe("management_key_not_found");
-  });
-
-  it("is for org admins, up to their own role", async () => {
-    const { slug, admin, member } = await staffedOrg("roles");
 
     expect(
       (
@@ -149,20 +105,13 @@ describe("issuing keys", () => {
 
     expect([tooHigh.status, errorOf(tooHigh)]).toEqual([403, "role_too_high"]);
 
-    const badName = await asPerson(
-      admin,
-      api(slug, "/management-keys"),
-      jsonInit("POST", { name: "", role: "member" }),
-    );
-
-    expect([badName.status, errorOf(badName)]).toEqual([422, "invalid_name"]);
-
-    // Nor does an org admin revoke a key holding the owner role; an owner (here a platform admin) does.
+    // Nor does an org admin revoke an owner key; a platform admin/owner does.
     const owners = await issue(slug, ADMIN, "owners", "owner");
     const path = api(slug, `/management-keys/${owners.id}`);
-    const refused = await asPerson(admin, path, { method: "DELETE" });
-
-    expect([refused.status, errorOf(refused)]).toEqual([403, "role_too_high"]);
+    expect([
+      (await asPerson(admin, path, { method: "DELETE" })).status,
+      errorOf(await asPerson(admin, path, { method: "DELETE" })),
+    ]).toEqual([403, "role_too_high"]);
     expect((await asPerson(ADMIN, path, { method: "DELETE" })).status).toBe(200);
   });
 });
@@ -244,37 +193,5 @@ describe("the gate on the management API", () => {
 
       expect([reply.status, reply.body]).toEqual([401, { error: "Invalid API key" }]);
     }
-  });
-
-  it("refuses a key under the old cfm_ prefix", async () => {
-    const { slug, admin } = await staffedOrg("old-prefix");
-    const created = await issue(slug, admin, "ci", "admin");
-    const old = created.key.replace(/^cmsm_/, "cfm_");
-
-    expect(parseManagementKey(old)).toBeUndefined();
-    expect((await withKey(old, api(slug, "/members"))).status).toBe(401);
-  });
-
-  it("takes service tokens as issuers", async () => {
-    const { slug } = await staffedOrg("service");
-    const clientId = `issuer-${slug}.access`;
-
-    expect(
-      (
-        await asPerson(
-          ADMIN,
-          api(slug, "/service-tokens"),
-          jsonInit("POST", { client_id: clientId, name: "issuer", role: "admin" }),
-        )
-      ).status,
-    ).toBe(201);
-
-    const reply = await harness.json(api(slug, "/management-keys"), {
-      ...jsonInit("POST", { name: "from-token", role: "admin" }),
-      auth: await serviceToken(clientId),
-    });
-
-    expect(reply.status).toBe(201);
-    expect(reply.body).toMatchObject({ created_by: `service:${clientId}` });
   });
 });

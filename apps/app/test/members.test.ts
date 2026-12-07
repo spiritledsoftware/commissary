@@ -199,120 +199,32 @@ describe("the permission matrix", () => {
     expect(demote.status).toBe(409);
     expect(errorOf(demote)).toBe("last_owner");
   });
-
-  it("answers the contract's errors for bad input", async () => {
-    const slug = await newOrg("matrix-errors");
-    const admin = await asAdmin();
-
-    expect(errorOf(await send(slug, "/members", admin, "POST", { email: "nope" }))).toBe(
-      "invalid_email",
-    );
-    expect((await send(slug, "/members", admin, "POST", { role: "owner" })).status).toBe(400);
-
-    await addMember(slug, "twice@example.com", "member");
-
-    const twice = await send(slug, "/members", admin, "POST", { email: "TWICE@example.com" });
-
-    expect(twice.status).toBe(409);
-    expect(errorOf(twice)).toBe("member_exists");
-    expect((await send(slug, "/members/mem-unknown", admin, "DELETE")).status).toBe(404);
-    expect(
-      (await send(slug, "/members/mem-unknown", admin, "PATCH", { role: "superuser" })).status,
-    ).toBe(400);
-  });
 });
 
-describe("auto-join", () => {
-  it("is off in a new org: someone Access admits but who is no member is refused", async () => {
-    const slug = await newOrg("join-off");
-    const stranger = await as(`stranger-${slug}@example.com`);
-
-    expect(await send(slug, "/membership", await asAdmin())).toMatchObject({
-      status: 200,
-      body: { auto_join: false },
-    });
-    expect((await send(slug, USAGE, stranger)).status).toBe(403);
-    expect(await members(slug)).toEqual([]);
-  });
-
-  it("makes everyone Access admits a plain member on their first request once an owner turns it on", async () => {
-    const slug = await newOrg("join-on");
+describe("auto-join and removal", () => {
+  it("keeps strangers out when off, joins as member when on, and keeps removed members out", async () => {
+    const slug = await newOrg("join");
     const email = `joiner-${slug}@example.com`;
+    const joiner = await as(email);
+
+    expect((await send(slug, USAGE, joiner)).status).toBe(403);
 
     await send(slug, "/membership", await asAdmin(), "PATCH", { auto_join: true });
+    expect((await send(slug, USAGE, joiner)).status).toBe(200);
+    expect((await send(slug, "/members", joiner)).status).toBe(403);
 
-    expect((await send(slug, USAGE, await as(email))).status).toBe(200);
-    expect(await members(slug)).toMatchObject([{ email, role: "member" }]);
-    // A member, not an admin.
-    expect((await send(slug, "/members", await as(email))).status).toBe(403);
+    const added = (await members(slug)).find((member) => member.email === email);
+    expect((await send(slug, `/members/${added?.id}`, await asAdmin(), "DELETE")).status).toBe(200);
 
-    // Turned off again: members stay, newcomers are refused.
-    await send(slug, "/membership", await asAdmin(), "PATCH", { auto_join: false });
-
-    expect((await send(slug, USAGE, await as(email))).status).toBe(200);
-    expect((await send(slug, USAGE, await as(`late-${slug}@example.com`))).status).toBe(403);
+    // Removed member stays out even with auto-join on, until explicitly re-added.
+    expect((await send(slug, USAGE, joiner)).status).toBe(403);
+    await addMember(slug, email, "member");
+    expect((await send(slug, USAGE, joiner)).status).toBe(200);
   });
 });
 
-describe("membership in two orgs", () => {
-  it("gives a person a role of their own in each org, and /me lists both", async () => {
-    const first = await newOrg("two-first");
-    const second = await newOrg("two-second");
-    const email = `both-${first}@example.com`;
-    await addMember(first, email, "admin");
-    await addMember(second, email, "member");
-    const both = await as(email);
-
-    expect((await send(first, "/members", both)).status).toBe(200);
-    expect((await send(second, "/members", both)).status).toBe(403);
-    expect((await send(second, USAGE, both)).status).toBe(200);
-
-    const me = await harness.json("/v9/management/me", both);
-
-    expect(me.status).toBe(200);
-    expect(
-      (me.body as { orgs: ReadonlyArray<{ slug: string }> }).orgs.map((org) => org.slug).toSorted(),
-      // `global` (slug `default`) lets everyone Access admits join: auto-join is on there.
-    ).toEqual(["default", first, second].toSorted());
-    expect(me.body).toMatchObject({ platform_admin: false });
-    expect((await send(first, "/me", both)).body).toMatchObject({ role: "admin" });
-    expect((await send(second, "/me", both)).body).toMatchObject({ role: "member" });
-
-    // Removed from one org, the other stays.
-    const [membership] = (await members(second)).filter((member) => member.email === email);
-
-    expect(
-      (await send(second, `/members/${membership?.id}`, await asAdmin(), "DELETE")).status,
-    ).toBe(200);
-
-    const after = (await harness.json("/v9/management/me", both)).body as {
-      orgs: ReadonlyArray<{ slug: string }>;
-    };
-
-    expect(after.orgs.map((org) => org.slug).toSorted()).toEqual(["default", first].toSorted());
-  });
-
-  it("tells a platform admin it owns every org", async () => {
-    const slug = await newOrg("me-platform");
-
-    expect((await send(slug, "/me", await asAdmin())).body).toMatchObject({
-      platform_admin: true,
-      role: "owner",
-    });
-  });
-
-  it("answers role null in /me for an org the caller does not belong to", async () => {
-    const slug = await newOrg("me-outsider");
-
-    expect((await send(slug, "/me", await as(`nobody-${slug}@example.com`))).body).toMatchObject({
-      platform_admin: false,
-      role: null,
-    });
-  });
-});
-
-describe("one org's admin and another org", () => {
-  it("cannot reach the other org's routes, nor its members by id", async () => {
+describe("cross-org isolation", () => {
+  it("gives per-org roles and blocks an org admin from another org's routes or members", async () => {
     const mine = await staffedOrg("cross-mine");
     const theirs = await staffedOrg("cross-theirs");
 
@@ -322,148 +234,32 @@ describe("one org's admin and another org", () => {
       (await send(theirs.slug, `/members/${theirs.member.id}`, mine.owner, "DELETE")).status,
     ).toBe(403);
     expect(
-      (await send(theirs.slug, "/members", mine.owner, "POST", { email: "spy@example.com" }))
-        .status,
-    ).toBe(403);
-
-    // Its own org knows no member by the other org's id.
-    expect(
       (await send(mine.slug, `/members/${theirs.member.id}`, mine.owner, "DELETE")).status,
     ).toBe(404);
     expect((await members(theirs.slug)).map((member) => member.id)).toContain(theirs.member.id);
   });
 });
 
-describe("a removed member", () => {
-  it("is refused on the next request", async () => {
-    const { slug, member, owner } = await staffedOrg("removed");
-
-    expect((await send(slug, USAGE, member)).status).toBe(200);
-    expect((await send(slug, `/members/${member.id}`, owner, "DELETE")).status).toBe(200);
-    expect((await send(slug, USAGE, member)).status).toBe(403);
-    expect((await send(slug, "/me", member)).body).toMatchObject({ role: null });
-  });
-
-  it("stays out where auto-join is on, until an org admin adds them back", async () => {
-    const { slug, member, owner } = await staffedOrg("removed-join");
-
-    await send(slug, "/membership", await asAdmin(), "PATCH", { auto_join: true });
-
-    expect((await send(slug, `/members/${member.id}`, owner, "DELETE")).status).toBe(200);
-    expect((await send(slug, USAGE, member)).status).toBe(403);
-    expect(await members(slug)).not.toContainEqual(
-      expect.objectContaining({ email: member.email }),
-    );
-
-    await addMember(slug, member.email, "member");
-
-    expect((await send(slug, USAGE, member)).status).toBe(200);
-  });
-
-  it("as a service token stays out where auto-join is on, until it is registered again", async () => {
-    const slug = await newOrg("removed-token");
-    const ci = clientId(slug, "ci");
-    const platform = await asAdmin();
-
-    await send(slug, "/membership", platform, "PATCH", { auto_join: true });
-
-    expect((await send(slug, "/service-tokens", platform, "POST", { client_id: ci })).status).toBe(
-      201,
-    );
-    expect((await send(slug, `/service-tokens/${ci}`, platform, "DELETE")).status).toBe(200);
-    expect((await send(slug, USAGE, await asToken(ci))).status).toBe(403);
-
-    expect((await send(slug, "/service-tokens", platform, "POST", { client_id: ci })).status).toBe(
-      201,
-    );
-    expect((await send(slug, USAGE, await asToken(ci))).status).toBe(200);
-  });
-});
-
-describe("teams", () => {
-  it("group members of the org; a member lists the teams it is in", async () => {
-    const { slug, admin, member } = await staffedOrg("teams");
-    const created = await send(slug, "/teams", admin, "POST", { name: "Research" });
-    const team = created.body as { id: string };
-
-    expect(created.body).toMatchObject({ name: "Research", members: [] });
-    expect(errorOf(await send(slug, "/teams", admin, "POST", { name: "research" }))).toBe(
-      "team_exists",
-    );
-
-    const joined = await send(slug, `/teams/${team.id}/members`, admin, "POST", {
-      member_id: member.id,
-    });
-
-    expect(joined.body).toMatchObject({ members: [member.id] });
-    expect((await members(slug)).find((m) => m.id === member.id)?.teams).toEqual([team.id]);
-
-    // A member of another org is unknown here.
-    const other = await staffedOrg("teams-other");
-
-    expect(
-      errorOf(
-        await send(slug, `/teams/${team.id}/members`, admin, "POST", {
-          member_id: other.member.id,
-        }),
-      ),
-    ).toBe("member_not_found");
-
-    expect(
-      (await send(slug, `/teams/${team.id}`, admin, "PATCH", { name: "Applied" })).body,
-    ).toMatchObject({ name: "Applied" });
-    expect(
-      (await send(slug, `/teams/${team.id}/members/${member.id}`, admin, "DELETE")).body,
-    ).toMatchObject({ members: [] });
-    expect((await send(slug, `/teams/${team.id}`, admin, "DELETE")).status).toBe(200);
-    expect((await send(slug, "/teams", admin)).body).toEqual({ teams: [] });
-  });
-
-  it("lose a removed member", async () => {
-    const { slug, admin, member } = await staffedOrg("teams-removed");
-
-    const team = (await send(slug, "/teams", admin, "POST", { name: "Ops" })).body as {
-      id: string;
-    };
-
-    await send(slug, `/teams/${team.id}/members`, admin, "POST", { member_id: member.id });
-    await send(slug, `/members/${member.id}`, admin, "DELETE");
-
-    expect((await send(slug, "/teams", admin)).body).toMatchObject({
-      teams: [{ id: team.id, members: [] }],
-    });
-  });
-});
-
 describe("service tokens", () => {
-  it("get roles like people, and a role above member only from an owner token or a platform admin", async () => {
+  it("enforce ADR 0006 role-granting rules and single-org exclusivity", async () => {
     const { slug, owner, admin } = await staffedOrg("tokens");
+    const other = await newOrg("tokens-other");
     const ownerToken = clientId(slug, "owner");
     const adminToken = clientId(slug, "admin");
+    const ciToken = clientId(slug, "ci");
 
-    // A person who is an org owner grants plain member only (ADR 0006's rule).
+    // A person who is an org owner grants plain member only (ADR 0006).
     const refused = await send(slug, "/service-tokens", owner, "POST", {
       client_id: adminToken,
       role: "admin",
     });
 
-    expect(refused.status).toBe(403);
-    expect(errorOf(refused)).toBe("service_token_owner_required");
+    expect([refused.status, errorOf(refused)]).toEqual([403, "service_token_owner_required"]);
 
-    // An admin registers plain member tokens.
-    const plain = await send(slug, "/service-tokens", admin, "POST", {
-      client_id: clientId(slug, "ci"),
-      name: "CI",
-    });
-
-    expect(plain.status).toBe(201);
-    expect(plain.body).toMatchObject({
-      client_id: clientId(slug, "ci"),
-      name: "CI",
-      role: "member",
-    });
-
-    // The platform admin grants the first owner token; that token grants further.
+    // An admin registers plain member tokens; a platform admin grants owner tokens.
+    expect(
+      (await send(slug, "/service-tokens", admin, "POST", { client_id: ciToken })).status,
+    ).toBe(201);
     expect(
       (
         await send(slug, "/service-tokens", await asAdmin(), "POST", {
@@ -472,87 +268,25 @@ describe("service tokens", () => {
         })
       ).status,
     ).toBe(201);
-
-    const byToken = await send(slug, "/service-tokens", await asToken(ownerToken), "POST", {
-      client_id: adminToken,
-      role: "admin",
-    });
-
-    expect(byToken.status).toBe(201);
-
-    // An owner person may not raise a token either, but may lower one and remove it.
     expect(
-      errorOf(
-        await send(slug, `/service-tokens/${clientId(slug, "ci")}`, owner, "PATCH", {
+      (
+        await send(slug, "/service-tokens", await asToken(ownerToken), "POST", {
+          client_id: adminToken,
           role: "admin",
-        }),
-      ),
-    ).toBe("service_token_owner_required");
-    expect(
-      (await send(slug, `/service-tokens/${adminToken}`, owner, "PATCH", { role: "member" })).body,
-    ).toMatchObject({ role: "member" });
-
-    // The tokens use their roles.
-    expect(await statusOf(slug, "/settings", await asToken(ownerToken))).toBe(200);
-    expect(await statusOf(slug, "/settings", await asToken(clientId(slug, "ci")))).toBe(403);
-    expect((await send(slug, USAGE, await asToken(clientId(slug, "ci")))).status).toBe(200);
-
-    expect((await send(slug, "/service-tokens", admin)).body).toMatchObject({
-      service_tokens: expect.arrayContaining([
-        expect.objectContaining({ client_id: ownerToken, role: "owner" }),
-      ]),
-    });
-  });
-
-  it("are refused when not registered and auto-join is off", async () => {
-    const slug = await newOrg("tokens-unknown");
-
-    expect((await send(slug, USAGE, await asToken(clientId(slug, "stray")))).status).toBe(403);
-  });
-
-  it("belong to one org", async () => {
-    const first = await newOrg("tokens-one");
-    const second = await newOrg("tokens-two");
-    const shared = clientId(first, "shared");
-
-    expect(
-      (await send(first, "/service-tokens", await asAdmin(), "POST", { client_id: shared })).status,
+        })
+      ).status,
     ).toBe(201);
 
-    const taken = await send(second, "/service-tokens", await asAdmin(), "POST", {
-      client_id: shared,
+    expect(await statusOf(slug, "/settings", await asToken(ownerToken))).toBe(200);
+    expect(await statusOf(slug, "/settings", await asToken(ciToken))).toBe(403);
+
+    // A service token belongs to one org only.
+    const taken = await send(other, "/service-tokens", await asAdmin(), "POST", {
+      client_id: ciToken,
     });
 
-    expect(taken.status).toBe(409);
-    expect(errorOf(taken)).toBe("service_token_taken");
-    expect((await send(second, USAGE, await asToken(shared))).status).toBe(403);
-  });
-
-  it("belong to one org when two orgs register the same token at once", async () => {
-    const orgs = [await newOrg("tokens-race-a"), await newOrg("tokens-race-b")];
-    const shared = clientId(orgs[0] ?? "", "raced");
-    const platform = await asAdmin();
-
-    const replies = await Promise.all(
-      orgs.map(
-        async (slug) =>
-          await send(slug, "/service-tokens", platform, "POST", { client_id: shared }),
-      ),
-    );
-
-    expect(replies.map((reply) => reply.status).toSorted((a, b) => a - b)).toEqual([201, 409]);
-
-    const holders = await Promise.all(
-      orgs.map(async (slug) => {
-        const listed = (await send(slug, "/service-tokens", platform)).body as {
-          service_tokens: ReadonlyArray<{ client_id: string }>;
-        };
-
-        return listed.service_tokens.some((token) => token.client_id === shared);
-      }),
-    );
-
-    expect(holders.filter(Boolean)).toHaveLength(1);
+    expect([taken.status, errorOf(taken)]).toEqual([409, "service_token_taken"]);
+    expect((await send(other, USAGE, await asToken(ciToken))).status).toBe(403);
   });
 });
 

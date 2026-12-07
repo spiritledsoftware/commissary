@@ -1,12 +1,8 @@
-// A fake Browser Run binding (`quickAction()` only) and a fake second browser provider, for the browser toolkit's tests
-// (#212). The binding answers the way Browser Run's does, from the options it was asked with, and records each call:
-// Markdown, HTML, links, scraped elements and the accessibility tree as JSON; a screenshot and a PDF as bytes; a page on
-// `unreachable.invalid` as Browser Run's refusal; each answer says it used {@link BROWSER_MS} of browser time
-// (`X-Browser-Ms-Used`, #214), as Browser Run's do below status 500. The second provider answers every Quick Action as text naming itself,
-// so a test tells which provider served a call.
+// A fake Browser Run binding (`quickAction()` only) for the browser toolkit's tests (#212): answers Markdown, HTML,
+// links, scraped elements, accessibility tree, screenshot, or PDF, refuses `unreachable.invalid`, and reports
+// {@link BROWSER_MS} of browser time (`X-Browser-Ms-Used`, #214) below status 500.
 import type { BrowserRunBinding } from "../../src/browser/browser-run.ts";
-import type { BrowserProvider } from "../../src/browser/provider.ts";
-import { Effect, type Schema } from "effect";
+import type { Schema } from "effect";
 
 export interface RecordedQuickAction {
   readonly action: string;
@@ -101,17 +97,3 @@ export const fakeBrowserRun = (screenshotBytes?: Uint8Array): FakeBrowserRun => 
     quickAction: quickAction as BrowserRunBinding["quickAction"],
   };
 };
-
-/**
- * Another browser provider, answering every Quick Action as text that names it and the page, with browsers for sessions
- * (the test Worker's session objects give every provider the fake's, `fake-sessions.ts`).
- */
-export const fakeOtherProvider = (): BrowserProvider => ({
-  id: "other-browser",
-  sessions: true,
-  quickAction: (request) =>
-    Effect.succeed({
-      result: { kind: "text", text: `other-browser ${request.action} ${request.args.url}` },
-      browserMs: undefined,
-    }),
-});

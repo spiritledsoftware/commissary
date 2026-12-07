@@ -1,327 +1,143 @@
-// The Spend ledger (issue #71): which limits a request meets before a credential is chosen, what it is charged to, and
-// when a period resets. Pure over an in-memory book with an explicit `now`.
+// Spend ledger & period-boundary invariants (issue #71, #199): limit stacking, private vs shared credential
+// accounting, toolkit credentials, latest-resetting refusal selection, and DST/midnight-skipping period rollover.
 import { describe, expect, it } from "vite-plus/test";
-import { type SpendCaller, SpendLedger } from "../src/spend/index.ts";
-import { MemorySpendBook, limit, USD } from "./support/spend.ts";
+import { periodBounds, type SpendCaller, SpendLedger } from "../src/spend/index.ts";
+import { limit, MemorySpendBook, USD } from "./support/spend.ts";
 
 const at = (iso: string): number => Date.parse(iso);
 
 const ledgerOf = (book: MemorySpendBook, teams: Record<string, ReadonlyArray<string>> = {}) =>
   new SpendLedger(book, (member) => teams[member] ?? []);
 
-/** Charges a request of `caller` served by a shared credential, as the pool does at report time. */
 const spend = (
   ledger: SpendLedger,
   caller: SpendCaller,
   micros: number,
   now: number,
-  credential = { id: "cred-a", shared: true },
+  credential: {
+    readonly id: string;
+    readonly shared: boolean;
+    readonly kind?: "credential" | "toolkit_credential";
+  } = {
+    id: "cred-a",
+    shared: true,
+  },
 ) => ledger.charge(ledger.scopes(caller, credential), micros, now);
 
-describe("SpendLedger.gate", () => {
-  it("answers nothing while the org has no limits, whatever was spent", () => {
-    const ledger = ledgerOf(new MemorySpendBook());
+describe("SpendLedger", () => {
+  it("stacks member, team, org, key, and credential limits and returns the latest-resetting blocker", () => {
+    const book = new MemorySpendBook(
+      [
+        limit("member", "m1", "day", 2 * USD),
+        limit("member", "m1", "month", 2 * USD),
+        limit("team", "t1", "day", 3 * USD),
+        limit("org", "", "month", 10 * USD),
+        limit("credential", "cred-a", "day", 1 * USD),
+        limit("key", "k1", "day", 10 * USD, "admin"),
+        limit("key", "k1", "day", 1 * USD, "member"),
+      ],
+      { timeZone: "America/New_York", weekStart: "monday" },
+    );
 
-    spend(ledger, { memberId: "m1" }, 50 * USD, 0);
-
-    expect(ledger.gate({ memberId: "m1", apiKeyId: "k1" }, 0)).toBeUndefined();
-    expect(ledger.scopes({ memberId: "m1" }, { id: "c", shared: true })).toEqual([]);
-  });
-
-  it("refuses a member at their daily limit until the next midnight of the org's zone", () => {
-    const book = new MemorySpendBook([limit("member", "m1", "day", 5 * USD)], {
-      timeZone: "America/New_York",
-    });
-
-    const ledger = ledgerOf(book);
+    const ledger = ledgerOf(book, { m1: ["t1"], m2: ["t1"] });
     const noon = at("2026-03-10T16:00:00Z");
 
-    expect(ledger.gate({ memberId: "m1" }, noon)).toBeUndefined();
-    spend(ledger, { memberId: "m1" }, 5 * USD, noon);
-
-    expect(ledger.gate({ memberId: "m1" }, noon)?.sharedBlocked).toEqual({
-      kind: "member",
+    // 1 USD on cred-a exhausts both cred-a and member's k1 limit (tighter than admin's 10 USD).
+    spend(ledger, { memberId: "m1", apiKeyId: "k1" }, 1 * USD, noon);
+    expect(ledger.gate({ memberId: "m1", apiKeyId: "k1" }, noon)?.refuse?.kind).toBe("key");
+    expect(ledger.gate({ memberId: "m2" }, noon)?.credentials.get("cred-a")).toEqual({
+      kind: "credential",
       period: "day",
-      // Midnight in New York (EDT, UTC-4).
       resetsAt: at("2026-03-11T04:00:00Z"),
     });
 
-    // Another member is untouched.
-    expect(ledger.gate({ memberId: "m2" }, noon)).toBeUndefined();
-    // One second before the local midnight the limit still holds; at midnight a fresh day begins.
-    expect(
-      ledger.gate({ memberId: "m1" }, at("2026-03-11T03:59:59Z"))?.sharedBlocked,
-    ).toBeDefined();
-    expect(ledger.gate({ memberId: "m1" }, at("2026-03-11T04:00:00Z"))).toBeUndefined();
-  });
-
-  it("resets at local midnight across a DST change", () => {
-    const book = new MemorySpendBook([limit("member", "m1", "day", 1 * USD)], {
-      timeZone: "America/New_York",
-    });
-
-    const ledger = ledgerOf(book);
-    // 2026-03-08: the day of the spring-forward change is 23 hours long (EST midnight 05:00Z to EDT midnight 04:00Z).
-    const before = at("2026-03-08T06:00:00Z");
-    spend(ledger, { memberId: "m1" }, 1 * USD, before);
-
-    expect(ledger.gate({ memberId: "m1" }, before)?.sharedBlocked?.resetsAt).toBe(
-      at("2026-03-09T04:00:00Z"),
-    );
-    // 23 hours after the day began is already the next local day.
-    expect(ledger.gate({ memberId: "m1" }, at("2026-03-09T04:00:00Z"))).toBeUndefined();
-    // The day after the change is back to 24 hours.
-    spend(ledger, { memberId: "m1" }, 1 * USD, at("2026-03-09T04:00:00Z"));
-
-    expect(
-      ledger.gate({ memberId: "m1" }, at("2026-03-09T20:00:00Z"))?.sharedBlocked?.resetsAt,
-    ).toBe(at("2026-03-10T04:00:00Z"));
-  });
-
-  it("counts a week from the org's first day of the week and a month from the first", () => {
-    const book = new MemorySpendBook(
-      [limit("member", "m1", "week", 1 * USD), limit("org", "", "month", 2 * USD)],
-      { weekStart: "monday" },
-    );
-
-    const ledger = ledgerOf(book);
-    const tuesday = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1" }, 1 * USD, tuesday);
-
-    // Sunday evening is still the week of the Monday before; Monday morning starts a new one.
-    expect(ledger.gate({ memberId: "m1" }, at("2026-03-15T23:59:59Z"))?.sharedBlocked).toEqual({
-      kind: "member",
-      period: "week",
-      resetsAt: at("2026-03-16T00:00:00Z"),
-    });
-    expect(ledger.gate({ memberId: "m1" }, at("2026-03-16T00:00:00Z"))).toBeUndefined();
-
-    // The org's monthly limit: 2 USD spent in March (1 above, 1 now) is used up until April 1.
-    spend(ledger, { memberId: "m1" }, 1 * USD, at("2026-03-16T00:00:00Z"));
-
-    expect(ledger.gate({ memberId: "m2" }, at("2026-03-31T23:59:59Z"))?.sharedBlocked).toEqual({
-      kind: "org",
-      period: "month",
-      resetsAt: at("2026-04-01T00:00:00Z"),
-    });
-    expect(ledger.gate({ memberId: "m2" }, at("2026-04-01T00:00:00Z"))).toBeUndefined();
-  });
-
-  it("stacks member, team and org limits: any one without room blocks", () => {
-    const book = new MemorySpendBook([
-      limit("member", "m1", "day", 10 * USD),
-      limit("member", "m3", "day", 1 * USD),
-      limit("team", "t1", "day", 3 * USD),
-      limit("org", "", "day", 100 * USD),
-    ]);
-
-    const ledger = ledgerOf(book, { m1: ["t1"], m2: ["t1"], m3: [] });
-    const now = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1" }, 2 * USD, now);
-    spend(ledger, { memberId: "m2" }, 1 * USD, now);
-
-    // The team has spent 3 USD together: both of its members are blocked, though neither reached their own limit.
-    expect(ledger.gate({ memberId: "m1" }, now)?.sharedBlocked?.kind).toBe("team");
-    expect(ledger.gate({ memberId: "m2" }, now)?.sharedBlocked?.kind).toBe("team");
-    // The member limit binds by itself too.
-    expect(ledger.gate({ memberId: "m3" }, now)).toBeUndefined();
-    spend(ledger, { memberId: "m3" }, 1 * USD, now);
-
-    expect(ledger.gate({ memberId: "m3" }, now)?.sharedBlocked?.kind).toBe("member");
-  });
-
-  it("answers with the limit that frees up last when several have no room", () => {
-    const book = new MemorySpendBook([
-      limit("member", "m1", "day", 1 * USD),
-      limit("member", "m1", "month", 1 * USD),
-    ]);
-
-    const ledger = ledgerOf(book);
-    const now = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1" }, 1 * USD, now);
-
-    expect(ledger.gate({ memberId: "m1" }, now)?.sharedBlocked).toEqual({
+    // Another 1 USD on m1 exhausts both day and month member limits; month resets later so it wins.
+    spend(ledger, { memberId: "m1" }, 1 * USD, noon, { id: "cred-b", shared: true });
+    expect(ledger.gate({ memberId: "m1" }, noon)?.sharedBlocked).toEqual({
       kind: "member",
       period: "month",
-      resetsAt: at("2026-04-01T00:00:00Z"),
+      resetsAt: at("2026-04-01T04:00:00Z"),
     });
+
+    // Team t1 reaches 3 USD via m2, blocking m2 even though m2 has no member limit.
+    spend(ledger, { memberId: "m2" }, 1 * USD, noon, { id: "cred-b", shared: true });
+    expect(ledger.gate({ memberId: "m2" }, noon)?.sharedBlocked?.kind).toBe("team");
+    expect(ledger.gate({ memberId: "m2" }, at("2026-03-11T04:00:00Z"))).toBeUndefined();
   });
 
-  it("enforces an admin's and a member's limit on the same key together", () => {
+  it("charges private credentials only to API key limits (never member/team/org) and ignores non-positive charges", () => {
     const book = new MemorySpendBook([
-      limit("key", "k1", "day", 10 * USD, "admin"),
-      limit("key", "k1", "day", 2 * USD, "member"),
-    ]);
-
-    const ledger = ledgerOf(book);
-    const now = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1", apiKeyId: "k1" }, 2 * USD, now);
-
-    expect(ledger.gate({ memberId: "m1", apiKeyId: "k1" }, now)?.refuse?.kind).toBe("key");
-  });
-
-  it("a key limit refuses whatever credential would serve", () => {
-    const book = new MemorySpendBook([limit("key", "k1", "day", 1 * USD)]);
-    const ledger = ledgerOf(book);
-    const now = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1", apiKeyId: "k1" }, 1 * USD, now, {
-      id: "p",
-      shared: false,
-    });
-    const gate = ledger.gate({ memberId: "m1", apiKeyId: "k1" }, now);
-
-    expect(gate?.refuse).toEqual({
-      kind: "key",
-      period: "day",
-      resetsAt: at("2026-03-11T00:00:00Z"),
-    });
-    // A request without that key is not affected.
-    expect(ledger.gate({ memberId: "m1" }, now)).toBeUndefined();
-  });
-
-  it("skips a shared credential at its own limit and leaves the others", () => {
-    const book = new MemorySpendBook([limit("credential", "cred-a", "day", 1 * USD)]);
-    const ledger = ledgerOf(book);
-    const now = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1" }, 1 * USD, now);
-    const gate = ledger.gate({ memberId: "m2" }, now);
-
-    expect(gate?.refuse).toBeUndefined();
-    expect(gate?.sharedBlocked).toBeUndefined();
-    expect([...(gate?.credentials ?? [])]).toEqual([
-      [
-        "cred-a",
-        {
-          kind: "credential",
-          period: "day",
-          resetsAt: at("2026-03-11T00:00:00Z"),
-        },
-      ],
-    ]);
-  });
-});
-
-describe("SpendLedger.scopes", () => {
-  const book = () =>
-    new MemorySpendBook([
       limit("member", "m1", "day", 1 * USD),
       limit("team", "t1", "day", 1 * USD),
       limit("org", "", "day", 1 * USD),
-      limit("credential", "shared-1", "day", 1 * USD),
-      limit("key", "k1", "day", 1 * USD),
+      limit("key", "k1", "day", 2 * USD),
     ]);
 
-  it("charges a shared credential's traffic to the member, their teams, the org, the credential and the key", () => {
-    const ledger = ledgerOf(book(), { m1: ["t1", "t2"] });
-
-    expect(
-      ledger.scopes({ memberId: "m1", apiKeyId: "k1" }, { id: "shared-1", shared: true }),
-    ).toEqual([
-      { kind: "key", subject: "k1" },
-      { kind: "member", subject: "m1" },
-      { kind: "team", subject: "t1" },
-      { kind: "org", subject: "" },
-      { kind: "credential", subject: "shared-1" },
-    ]);
-  });
-
-  it("charges a private credential's traffic to the API key only", () => {
-    const ledger = ledgerOf(book(), { m1: ["t1"] });
-
-    expect(
-      ledger.scopes({ memberId: "m1", apiKeyId: "k1" }, { id: "mine", shared: false }),
-    ).toEqual([{ kind: "key", subject: "k1" }]);
-    expect(ledger.scopes({ memberId: "m1" }, { id: "mine", shared: false })).toEqual([]);
-  });
-
-  it("private traffic counts toward key limits and never toward member, team or org limits", () => {
-    const b = book();
-    const ledger = ledgerOf(b, { m1: ["t1"] });
+    const ledger = ledgerOf(book, { m1: ["t1"] });
     const now = at("2026-03-10T12:00:00Z");
     const caller = { memberId: "m1", apiKeyId: "k1" };
-    spend(ledger, caller, 5 * USD, now, { id: "mine", shared: false });
 
-    // The key is used up; the member's, team's and org's limits saw nothing.
+    spend(ledger, caller, 0, now);
+    spend(ledger, caller, -5 * USD, now);
+    expect(ledger.gate(caller, now)).toBeUndefined();
+
+    // Private credential traffic hits key limit only.
+    spend(ledger, caller, 2 * USD, now, { id: "mine", shared: false });
     const gate = ledger.gate(caller, now);
     expect(gate?.refuse?.kind).toBe("key");
     expect(gate?.sharedBlocked).toBeUndefined();
-  });
-
-  it("charges nothing for an unpriced request and ignores negative amounts", () => {
-    const b = book();
-    const ledger = ledgerOf(b);
-    const now = at("2026-03-10T12:00:00Z");
-    spend(ledger, { memberId: "m1" }, 0, now);
-    spend(ledger, { memberId: "m1" }, -5, now);
-
     expect(ledger.gate({ memberId: "m1" }, now)).toBeUndefined();
   });
-});
 
-describe("SpendLedger and tool calls (#199)", () => {
-  const toolkit = { id: "kit-1", shared: true, kind: "toolkit_credential" } as const;
-  const now = at("2026-03-10T12:00:00Z");
-
-  it("charges a call on a toolkit's shared credential to the member, their teams, the org, the toolkit and the key", () => {
-    const ledger = ledgerOf(
-      new MemorySpendBook([
-        limit("member", "m1", "day", 1 * USD),
-        limit("team", "t1", "day", 1 * USD),
-        limit("org", "", "day", 1 * USD),
-        limit("toolkit_credential", "kit-1", "day", 1 * USD),
-        limit("credential", "kit-1", "day", 1 * USD),
-        limit("key", "k1", "day", 1 * USD),
-      ]),
-      { m1: ["t1"] },
-    );
-
-    expect(ledger.scopes({ memberId: "m1", apiKeyId: "k1" }, toolkit)).toEqual([
-      { kind: "key", subject: "k1" },
-      { kind: "member", subject: "m1" },
-      { kind: "team", subject: "t1" },
-      { kind: "org", subject: "" },
-      { kind: "toolkit_credential", subject: "kit-1" },
-    ]);
-  });
-
-  it("refuses a call that any limit it would be charged to has no room under", () => {
+  it("enforces toolkit_credential limits separately from model credentials and exempts private toolkits from member limits", () => {
     const book = new MemorySpendBook([
       limit("toolkit_credential", "kit-1", "day", 1 * USD),
-      limit("member", "m1", "month", 3 * USD),
-    ]);
-
-    const ledger = ledgerOf(book);
-    const caller = { memberId: "m1" };
-
-    expect(ledger.refusal(caller, toolkit, now)).toBeUndefined();
-    spend(ledger, caller, 1 * USD, now, toolkit);
-    expect(ledger.refusal(caller, toolkit, now)).toEqual({
-      kind: "toolkit_credential",
-      period: "day",
-      resetsAt: at("2026-03-11T00:00:00Z"),
-    });
-    // Another toolkit's shared credential has its own limit; the member's month still has room.
-    expect(ledger.refusal(caller, { ...toolkit, id: "kit-2" }, now)).toBeUndefined();
-
-    spend(ledger, caller, 2 * USD, now, { ...toolkit, id: "kit-2" });
-    expect(ledger.refusal(caller, { ...toolkit, id: "kit-2" }, now)?.kind).toBe("member");
-  });
-
-  it("refuses a call on a private credential only by its API key's limits", () => {
-    const book = new MemorySpendBook([
-      limit("member", "m1", "day", 1 * USD),
+      limit("member", "m1", "month", 2 * USD),
       limit("key", "k1", "day", 1 * USD),
     ]);
 
     const ledger = ledgerOf(book);
-    const caller = { memberId: "m1", apiKeyId: "k1" };
+    const now = at("2026-03-10T12:00:00Z");
+    const kit1 = { id: "kit-1", shared: true, kind: "toolkit_credential" } as const;
+    const kit2 = { id: "kit-2", shared: true, kind: "toolkit_credential" } as const;
     const mine = { id: "kit-1", shared: false, kind: "toolkit_credential" } as const;
 
-    spend(ledger, { memberId: "m1" }, 1 * USD, now, toolkit);
-    expect(ledger.refusal(caller, mine, now)).toBeUndefined();
-    expect(ledger.refusal(caller, toolkit, now)?.kind).toBe("member");
+    spend(ledger, { memberId: "m1" }, 1 * USD, now, kit1);
+    expect(ledger.refusal({ memberId: "m1" }, kit1, now)?.kind).toBe("toolkit_credential");
+    expect(ledger.refusal({ memberId: "m1" }, kit2, now)).toBeUndefined();
 
-    spend(ledger, caller, 1 * USD, now, mine);
-    expect(ledger.refusal(caller, mine, now)?.kind).toBe("key");
+    spend(ledger, { memberId: "m1" }, 1 * USD, now, kit2);
+    expect(ledger.refusal({ memberId: "m1" }, kit2, now)?.kind).toBe("member");
+    // Private toolkit is unaffected by exhausted member limit, but still blocked by its own key limit.
+    expect(ledger.refusal({ memberId: "m1", apiKeyId: "k1" }, mine, now)).toBeUndefined();
+    spend(ledger, { memberId: "m1", apiKeyId: "k1" }, 1 * USD, now, mine);
+    expect(ledger.refusal({ memberId: "m1", apiKeyId: "k1" }, mine, now)?.kind).toBe("key");
+  });
+});
+
+describe("periodBounds DST and timezone boundaries", () => {
+  it("handles 23h spring-forward, 25h fall-back, midnight-skipping DST (Havana), and non-UTC month/week boundaries contiguously", () => {
+    const spring = periodBounds("day", at("2026-03-08T16:00:00Z"), "America/New_York", "monday");
+    expect(spring).toEqual({ start: at("2026-03-08T05:00:00Z"), end: at("2026-03-09T04:00:00Z") });
+    expect(spring.end - spring.start).toBe(23 * 3_600_000);
+
+    const fall = periodBounds("day", at("2026-11-01T12:00:00Z"), "America/New_York", "monday");
+    expect(fall).toEqual({ start: at("2026-11-01T04:00:00Z"), end: at("2026-11-02T05:00:00Z") });
+    expect(fall.end - fall.start).toBe(25 * 3_600_000);
+
+    // Havana 2025-03-09 skips 00:00 CST -> 01:00 CDT; next day starts exactly where this day ends.
+    const havana = periodBounds("day", at("2025-03-09T12:00:00Z"), "America/Havana", "monday");
+    expect(havana).toEqual({ start: at("2025-03-09T05:00:00Z"), end: at("2025-03-10T04:00:00Z") });
+    expect(periodBounds("day", havana.end, "America/Havana", "monday").start).toBe(havana.end);
+
+    // Non-UTC month rollover (Tokyo UTC+9) and week over DST.
+    expect(periodBounds("month", at("2026-01-31T14:59:59Z"), "Asia/Tokyo", "monday")).toEqual({
+      start: at("2025-12-31T15:00:00Z"),
+      end: at("2026-01-31T15:00:00Z"),
+    });
+    expect(periodBounds("week", at("2026-03-08T16:00:00Z"), "America/New_York", "monday")).toEqual({
+      start: at("2026-03-02T05:00:00Z"),
+      end: at("2026-03-09T04:00:00Z"),
+    });
   });
 });

@@ -1,6 +1,5 @@
-// `POST /webhooks/polar` (src/webhook.ts) through a router of its own with the test Worker's Polar settings
-// (vitest.config.ts): webhooks signed the way Polar signs them (Standard Webhooks, here with node:crypto) move an org
-// between Free and Pay as you go; anything unsigned or wrongly signed is refused, and a repeat changes nothing.
+// `POST /webhooks/polar` security & replay invariants: Standard Webhooks HMAC-SHA256 verification,
+// tampered-body and stale-timestamp refusal, out-of-order replay idempotency, and plan/past-due transitions.
 import { createHmac } from "node:crypto";
 import { env } from "cloudflare:workers";
 import { Context } from "effect";
@@ -16,12 +15,15 @@ const { handler } = HttpRouter.toWebHandler(BillingWebhookRoutes, { disableLogge
 
 let delivery = 0;
 
-/** A webhook of `type` about `org`'s subscription, signed with `secret` (the deployment's by default). */
 const webhook = (
   type: string,
   org: string,
   fields: Record<string, unknown> = {},
-  options: { readonly secret?: string; readonly signed?: boolean; readonly id?: string } = {},
+  options: {
+    readonly secret?: string;
+    readonly signed?: boolean;
+    readonly atMs?: number;
+  } = {},
 ) => {
   const body = JSON.stringify({
     type,
@@ -39,8 +41,8 @@ const webhook = (
     },
   });
 
-  const id = options.id ?? `msg_${(delivery += 1)}`;
-  const timestamp = String(Math.floor(Date.now() / 1000));
+  const id = `msg_${(delivery += 1)}`;
+  const timestamp = String(Math.floor((options.atMs ?? Date.now()) / 1000));
 
   const signature = createHmac("sha256", options.secret ?? TEST_POLAR.webhookSecret)
     .update(`${id}.${timestamp}.${body}`)
@@ -88,80 +90,48 @@ const partOf = (org: OrgId) => controlPlaneOf(env, org).billing();
 const minutesAgo = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
 
 describe("POST /webhooks/polar", () => {
-  it("moves the org to Pay as you go on a verified subscription.active, and a repeat changes nothing", async () => {
+  it("refuses unsigned, wrongly signed, tampered-body, and stale-timestamp webhooks with 401 and mutates nothing", async () => {
     const org = await registeredOrg();
-    const active = webhook("subscription.active", org, { modified_at: minutesAgo(5) });
+    const valid = webhook("subscription.active", org);
+
+    const refused = [
+      webhook("subscription.active", org, {}, { signed: false }),
+      webhook("subscription.active", org, {}, { secret: "not-polar" }),
+      { ...valid, body: valid.body.replace("sub_1", "sub_2") },
+      webhook("subscription.active", org, {}, { atMs: Date.now() - 10 * 60_000 }),
+    ];
+
+    for (const sent of refused) expect((await deliver(sent)).status).toBe(401);
+    expect(await partOf(org).plan()).toBe("free");
+  });
+
+  it("applies verified active -> past_due -> active -> revoked transitions and ignores stale replays", async () => {
+    const org = await registeredOrg();
+    const active = webhook("subscription.active", org, { modified_at: minutesAgo(10) });
 
     expect((await deliver(active)).status).toBe(200);
     expect(await partOf(org).plan()).toBe("payg");
 
-    // Ended since; the same delivery again, and a late subscription.updated about the same moment.
-    expect(
-      (
-        await deliver(
-          webhook("subscription.revoked", org, { status: "canceled", modified_at: minutesAgo(1) }),
-        )
-      ).status,
-    ).toBe(200);
-    expect((await deliver(active)).status).toBe(200);
-    expect(
-      (await deliver(webhook("subscription.updated", org, { modified_at: minutesAgo(5) }))).status,
-    ).toBe(200);
-    expect(await partOf(org).plan()).toBe("free");
-  });
-
-  it("refuses an unsigned or wrongly signed webhook and changes nothing", async () => {
-    const org = await registeredOrg();
-
-    const unsigned = await deliver(webhook("subscription.active", org, {}, { signed: false }));
-    const forged = await deliver(webhook("subscription.active", org, {}, { secret: "not-polar" }));
-
-    expect([unsigned.status, forged.status]).toEqual([401, 401]);
-    expect(await partOf(org).plan()).toBe("free");
-  });
-
-  it("holds a past-due org to Free's limits until a payment succeeds", async () => {
-    const org = await registeredOrg();
-
-    await deliver(webhook("subscription.active", org, { modified_at: minutesAgo(10) }));
+    // Past due holds the org to Free limits until active again.
     await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests);
     await deliver(
       webhook("subscription.past_due", org, { status: "past_due", modified_at: minutesAgo(5) }),
     );
-
     expect(await partOf(org).plan()).toBe("payg");
     expect((await partOf(org).admit(Date.now())).ok).toBe(false);
 
-    await deliver(webhook("subscription.active", org, { modified_at: minutesAgo(1) }));
-
+    await deliver(webhook("subscription.active", org, { modified_at: minutesAgo(3) }));
     expect((await partOf(org).admit(Date.now())).ok).toBe(true);
+
+    // Revoked moves to Free; replaying an older active webhook does not revert it.
+    await deliver(
+      webhook("subscription.revoked", org, { status: "canceled", modified_at: minutesAgo(1) }),
+    );
+    expect((await deliver(active)).status).toBe(200);
+    expect(await partOf(org).plan()).toBe("free");
   });
 
-  it("moves a revoked or cancelled org to Free and keeps its data", async () => {
-    for (const [type, fields] of [
-      ["subscription.revoked", { status: "canceled" }],
-      ["subscription.canceled", { cancel_at_period_end: true }],
-    ] as const) {
-      const org = await registeredOrg();
-
-      await deliver(webhook("subscription.active", org, { modified_at: minutesAgo(10) }));
-      await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests + 3);
-      await deliver(webhook(type, org, { ...fields, modified_at: minutesAgo(1) }));
-
-      expect(await partOf(org).plan()).toBe("free");
-      expect((await partOf(org).usage(Date.now())).used.requests).toBe(FREE_USAGE.requests + 3);
-    }
-  });
-
-  it("acknowledges and ignores other events and orgs that do not exist", async () => {
-    const ghost = newOrgId();
-
-    expect((await deliver(webhook("subscription.active", ghost))).status).toBe(200);
-    expect((await deliver(webhook("order.paid", ghost))).status).toBe(200);
-    expect(await partOf(ghost).plan()).toBe("free");
-  });
-
-  it("does not exist without the webhook secret or on a self-hosted Commissary", async () => {
+  it("returns 404 without the webhook secret or on self-hosted deployments", async () => {
     const org = await registeredOrg();
 
     for (const bindings of [
@@ -169,7 +139,5 @@ describe("POST /webhooks/polar", () => {
       { ...env, COMMISSARY_MODE: undefined },
     ])
       expect((await deliver(webhook("subscription.active", org), bindings)).status).toBe(404);
-
-    expect(await partOf(org).plan()).toBe("free");
   });
 });

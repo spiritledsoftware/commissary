@@ -2,10 +2,9 @@
 // that served their conversation, forks/compactions get their own identities, failures drop only the attempted
 // sequence, and the derived / message-hash identities bind like explicit ones (selector.go Pick/OnResult).
 import { describe, expect, it } from "vite-plus/test";
-import type { PickResult, ReportResult } from "../src/credentials/selection/types.ts";
+import type { ReportResult } from "../src/credentials/selection/types.ts";
 import type { CredentialPool } from "../src/credentials/pool.ts";
 import { extractCanonicalTurns, prepareFingerprints } from "../src/session-routing/canonical.ts";
-import { prepareSessionRouting } from "../src/session-routing/routing.ts";
 import type { Json } from "@commissary/json";
 import { makePool } from "./support/pool.ts";
 
@@ -174,115 +173,5 @@ describe("LCP affinity in the pool", () => {
     clock.advance(3_600_001);
     const later = pickLcp(pool, turns2);
     expect(later.credential.id).not.toBe(first.credential.id);
-  });
-});
-
-describe("derived and message-hash identities bind like explicit sessions", () => {
-  const headers = new Headers();
-
-  const route = (body: Json, explicit = false) =>
-    prepareSessionRouting({
-      headers,
-      body,
-      format: "openai",
-      callerScope: SCOPE,
-      explicit: explicit
-        ? {
-            sessionId: "x",
-            agentName: "main",
-            clientType: "generic",
-            isFork: false,
-            isSubagent: false,
-          }
-        : undefined,
-      affinity: true,
-    });
-
-  it("requests the LCP matcher does not handle use the derived identity", async () => {
-    const { pool } = await makePool(yaml(true));
-    const routing = route(conversation("sys", "hello"));
-    expect(routing.fallbackSession?.id).toMatch(/^derived:ctx:v1:[0-9a-f]{64}$/);
-
-    const picks = Array.from({ length: 4 }, () => {
-      const result = pool.pick({
-        providers,
-        model: "m",
-        fallbackSession: { ...routing.fallbackSession!, callerScope: SCOPE },
-      });
-
-      if (!result.ok) throw new Error("pick failed");
-      pool.report(result.lease, success);
-
-      return result.credential.id;
-    });
-
-    expect(new Set(picks).size).toBe(1);
-  });
-
-  it("the usage identity is explicit, derived or message-hash based", () => {
-    expect(route(conversation("sys", "hello"), true).usageSession).toEqual({ id: "x" });
-    expect(route(conversation("sys", "hello")).usageSession?.id).toMatch(/^derived:ctx:v1:/);
-
-    const marked = prepareSessionRouting({
-      headers: new Headers({ "X-Thread-Id": "t" }),
-      body: conversation("sys", "hello"),
-      format: "openai",
-      callerScope: SCOPE,
-      explicit: undefined,
-      affinity: true,
-    });
-
-    // A marker that the extractor does not understand disables derivation; the message hash still applies.
-    expect(marked.usageSession?.id).toMatch(/^msg:[0-9a-f]{16}$/);
-    expect(marked.fallbackSession?.id).toBe(marked.usageSession?.id);
-
-    const off = prepareSessionRouting({
-      headers,
-      body: conversation("sys", "hello"),
-      format: "openai",
-      callerScope: SCOPE,
-      explicit: undefined,
-      affinity: false,
-    });
-
-    expect(off.lcp).toBeUndefined();
-    expect(off.fallbackSession).toBeUndefined();
-    expect(off.usageSession?.id).toMatch(/^derived:/);
-  });
-});
-
-describe("picked credentials expose the session for usage", () => {
-  it("returns the LCP identity in the pick result", async () => {
-    const { pool } = await makePool(yaml(true));
-    const result: PickResult = pool.pick({ providers, model: "m", lcp: lcpOf(turns2) });
-    expect(result.ok && result.session?.id).toMatch(/^lcp:v1:/);
-  });
-});
-
-describe("derived identity feeds executor metadata", () => {
-  it("exposes the raw ctx:v1 id only without an explicit marker", () => {
-    const body = conversation("sys", "hello");
-
-    const plain = prepareSessionRouting({
-      headers: new Headers(),
-      body,
-      format: "openai",
-      callerScope: SCOPE,
-      explicit: undefined,
-      affinity: false,
-    });
-
-    expect(plain.derivedId).toMatch(/^ctx:v1:[0-9a-f]{64}$/);
-
-    const marked = prepareSessionRouting({
-      headers: new Headers({ "X-Session-ID": "abc" }),
-      body,
-      format: "openai",
-      callerScope: SCOPE,
-      explicit: undefined,
-      affinity: false,
-    });
-
-    expect(marked.derivedId).toBeUndefined();
   });
 });

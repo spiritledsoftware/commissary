@@ -10,29 +10,6 @@ import {
   type PartRpcValue,
 } from "../src/control-plane.ts";
 
-/**
- * The tables of the ControlPlane's org-wide base, as the ControlPlane named them before it was split into the base and
- * the areas' parts (#148): an area's tables come on top.
- */
-export const ORG_WIDE_TABLES: ReadonlyArray<string> = [
-  "api_key_settings",
-  "api_keys",
-  "management_keys",
-  "members",
-  "membership",
-  "org_data_key",
-  "removed_principals",
-  "service_tokens",
-  "session_instances",
-  "spend_counters",
-  "spend_limits",
-  "spend_settings",
-  "sso_domains",
-  "sso_provider",
-  "team_members",
-  "teams",
-];
-
 /** The tables of a Durable Object's storage that are its own (not SQLite's or the runtime's), by name. */
 const ownTables = (sql: SqlStorage): string[] =>
   sql

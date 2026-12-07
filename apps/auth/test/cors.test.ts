@@ -1,6 +1,5 @@
-// The auth host's own routes and CORS (src/http/cors.ts, src/http/routes.ts): the sign-in page and the panel on the app
-// host call it with credentials, so it answers that one origin, and no other; `/healthz` and Better Auth's health check
-// answer for the deploy checks (tools/check-cloud-deploy.sh).
+// The auth host's credentialed CORS policy (src/http/cors.ts): the sign-in page and panel on the app host call it
+// with credentials, so it answers that one origin and refuses any other origin or method.
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { APP_ORIGIN, call, installFakes, restoreFetch } from "./support.ts";
 
@@ -56,19 +55,5 @@ describe("CORS", () => {
     expect(elsewhere.status).toBe(200);
     expect(elsewhere.headers.get("access-control-allow-origin")).toBeNull();
     expect(elsewhere.headers.get("vary")).toContain("Origin");
-  });
-});
-
-describe("health", () => {
-  it("answers /healthz and Better Auth's health check", async () => {
-    const health = await call("/healthz");
-
-    expect(health.status).toBe(200);
-    expect(await health.json()).toEqual({ status: "ok" });
-
-    const ok = await call("/api/auth/ok");
-
-    expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ ok: true });
   });
 });

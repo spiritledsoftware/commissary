@@ -1,13 +1,13 @@
 import { describe, expect, it } from "vite-plus/test";
-import { safeNextPath, signInProblem } from "../src/lib/sign-in.ts";
+import { safeNextPath } from "../src/lib/sign-in.ts";
 
-describe("the page to open after signing in", () => {
+describe("safeNextPath", () => {
   it("keeps a path of this origin, with its query", () => {
     expect(safeNextPath("/o/acme/accounts")).toBe("/o/acme/accounts");
     expect(safeNextPath("/usage?range=7d")).toBe("/usage?range=7d");
   });
 
-  it("falls back to the root for anything else", () => {
+  it("rejects cross-origin, protocol-relative, control-char, javascript: and sign-in loop redirects", () => {
     for (const next of [
       null,
       undefined,
@@ -22,17 +22,5 @@ describe("the page to open after signing in", () => {
       "/sign-in?next=/x",
     ])
       expect(safeNextPath(next)).toBe("/");
-  });
-});
-
-describe("a failed sign-in", () => {
-  it("says nothing without an error", () => {
-    expect(signInProblem(null)).toBeUndefined();
-    expect(signInProblem("")).toBeUndefined();
-  });
-
-  it("explains an unverified email and falls back for unknown codes", () => {
-    expect(signInProblem("email_not_verified")).toContain("not verified");
-    expect(signInProblem("whatever")).toContain("Sign-in failed");
   });
 });

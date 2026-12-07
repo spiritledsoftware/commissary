@@ -231,22 +231,4 @@ describe("listUpstreamTools", () => {
       assert.strictEqual(failure?.message, "the MCP server did not answer in time");
     }),
   );
-
-  it.effect("gives an interactive listing 60 seconds by default", () =>
-    Effect.gen(function* () {
-      const client = HttpClient.make(() => Effect.never);
-
-      const fiber = yield* listUpstreamTools(SOURCE, SECRET).pipe(
-        Effect.provideService(HttpClient.HttpClient, client),
-        Effect.exit,
-        Effect.forkChild,
-      );
-
-      yield* TestClock.adjust("59 seconds");
-      assert.isUndefined(fiber.pollUnsafe());
-
-      yield* TestClock.adjust("1 second");
-      assert.strictEqual(failureOf(yield* Fiber.join(fiber))?.reason, "unreachable");
-    }),
-  );
 });

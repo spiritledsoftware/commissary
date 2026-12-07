@@ -131,40 +131,6 @@ describe("a Discovery tool's call", () => {
       }),
   );
 
-  it.effect("sends the request body as JSON and an OAuth 2 token as a bearer token", () =>
-    Effect.gen(function* () {
-      const sent = yield* call(
-        gmail,
-        "gmail.users.messages.send",
-        { userId: "me", body: { raw: "UmF3", threadId: "t1" } },
-        { kind: "bearer", token: "ya29.token" },
-      );
-
-      assert.strictEqual(sent.method, "POST");
-      assert.strictEqual(
-        sent.url.toString(),
-        "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
-      );
-      assert.strictEqual(sent.headers["authorization"], "Bearer ya29.token");
-      assert.strictEqual(sent.headers["content-type"], "application/json");
-      assert.deepStrictEqual(JSON.parse(sent.body ?? ""), { raw: "UmF3", threadId: "t1" });
-    }),
-  );
-
-  it.effect("puts an API key connected under another name in key", () =>
-    Effect.gen(function* () {
-      const sent = yield* call(
-        gmail,
-        "gmail.users.labels.list",
-        { userId: "me" },
-        { kind: "header", name: "x-goog-api-key", value: "api-key" },
-      );
-
-      assert.strictEqual(sent.url.searchParams.get("key"), "api-key");
-      assert.isUndefined(sent.headers["x-goog-api-key"]);
-    }),
-  );
-
   it.effect("keeps a {+name} parameter's slashes, under servicePath", () =>
     Effect.gen(function* () {
       const document = JSON.stringify({

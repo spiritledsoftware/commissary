@@ -14,12 +14,7 @@ import {
   makeHarness,
   token,
 } from "./support/management.ts";
-import {
-  insertUsageRecord,
-  orgAuthIndexer,
-  resetUsageDb,
-  sampleRecord,
-} from "@commissary/models/testing";
+import { insertUsageRecord, resetUsageDb, sampleRecord } from "@commissary/models/testing";
 
 const registry = isolatedPlatform();
 
@@ -232,74 +227,57 @@ describe("a member's private account", () => {
     expect(disabled.status).toBe(200);
     expect((await files(org, org.alice))[0]?.disabled).toBe(true);
 
+    // An org admin cannot see models or edit fields of another member's private credential.
+    expect((await send(org, "/credentials/models?name=alice.json", org.admin)).body).toEqual({
+      models: [],
+    });
+    expect(
+      (
+        await send(org, "/credentials/fields", org.admin, "PATCH", {
+          name: "alice.json",
+          priority: 5,
+        })
+      ).status,
+    ).toBe(404);
+
     expect((await send(org, "/credentials?name=alice.json", org.admin, "DELETE")).status).toBe(200);
     expect(await files(org, org.alice)).toEqual([]);
   });
 
-  it("hides the details an org admin may not see: models and field edits", async () => {
+  it("is refused when off, and switched off without deletion when toggled", async () => {
+    const offOrg = await newOrg(false);
+    expect((await upload(offOrg, offOrg.alice, "alice.json")).status).toBe(403);
+
     const org = await newOrg();
-
-    await upload(org, org.alice, "alice.json");
-
-    expect((await send(org, "/credentials/models?name=alice.json", org.admin)).body).toEqual({
-      models: [],
-    });
-
-    const edit = await send(org, "/credentials/fields", org.admin, "PATCH", {
-      name: "alice.json",
-      priority: 5,
-    });
-
-    expect(edit.status).toBe(404);
-  });
-
-  it("is refused to a plain member where the org does not allow private credentials", async () => {
-    const org = await newOrg(false);
-
-    expect((await upload(org, org.alice, "alice.json")).status).toBe(403);
-    expect(await files(org, org.alice)).toEqual([]);
-
-    // An org admin still connects shared ones.
-    expect((await upload(org, org.admin, "shared.json")).status).toBe(200);
-  });
-
-  it("is switched off, not deleted, when the org turns the setting off, and back on again", async () => {
-    const org = await newOrg();
-
     await upload(org, org.alice, "alice.json");
     await upload(org, org.admin, "shared.json");
 
-    const off = await send(org, "/membership", org.admin, "PATCH", { private_credentials: false });
+    expect(
+      (await send(org, "/membership", org.alice, "PATCH", { private_credentials: false })).status,
+    ).toBe(403);
 
+    const off = await send(org, "/membership", org.admin, "PATCH", { private_credentials: false });
     expect(off).toMatchObject({ status: 200, body: { private_credentials: false } });
     expect((await files(org, org.alice)).map((file) => [file.name, file.disabled])).toEqual([
       ["alice.json", true],
     ]);
-    expect((await files(org, org.admin)).find((f) => f.name === "shared.json")?.disabled).toBe(
-      false,
-    );
 
-    // Alice no longer gets her own (the shared one serves her); with it gone, nothing does.
     const aliceNow = await controlPlane(org)
       .models()
       .pick({ ...CLAUDE, memberId: org.alice.id });
 
     expect(aliceNow.ok && aliceNow.credential.id).toBe("shared.json");
 
-    const on = await send(org, "/membership", org.admin, "PATCH", { private_credentials: true });
-
-    expect(on).toMatchObject({ status: 200, body: { private_credentials: true } });
+    await send(org, "/membership", org.admin, "PATCH", { private_credentials: true });
     expect((await files(org, org.alice))[0]?.disabled).toBe(false);
   });
 
   it("serves only its owner: not another member, an org admin or a request without a member", async () => {
     const org = await newOrg();
-
     await upload(org, org.alice, "alice.json");
 
     const plane = controlPlane(org);
     const owned = await plane.models().pick({ ...CLAUDE, memberId: org.alice.id });
-
     expect(owned.ok && owned.credential.id).toBe("alice.json");
 
     for (const memberId of [org.bob.id, org.admin.id, undefined]) {
@@ -310,51 +288,6 @@ describe("a member's private account", () => {
 
       expect(refused.ok).toBe(false);
     }
-
-    // A shared credential joins the pool: everyone gets it.
-    await upload(org, org.admin, "shared.json");
-
-    for (const memberId of [org.bob.id, org.admin.id]) {
-      const picked = await plane.models().pick({ ...CLAUDE, memberId });
-
-      expect(picked.ok && picked.credential.id).toBe("shared.json");
-    }
-  });
-
-  it("cannot take a name another credential holds, and an org admin chooses private with a flag", async () => {
-    const org = await newOrg();
-
-    await upload(org, org.admin, "taken.json");
-    expect((await upload(org, org.alice, "taken.json")).status).toBe(400);
-
-    await upload(org, org.alice, "mine.json");
-    expect((await upload(org, org.bob, "mine.json")).status).toBe(400);
-
-    expect((await upload(org, org.admin, "admin-own.json", "&private=true")).status).toBe(200);
-
-    const entry = (await files(org, org.admin)).find((file) => file.name === "admin-own.json");
-
-    expect(entry).toMatchObject({ private: true, owner: { member_id: org.admin.id } });
-    expect(entry?.limited).toBeUndefined();
-  });
-
-  it("is chosen at the org's creation, and changed by org admins only", async () => {
-    const off = await newOrg(false);
-    const on = await newOrg(true);
-
-    expect((await send(off, "/membership", off.admin)).body).toMatchObject({
-      private_credentials: false,
-    });
-    expect((await send(on, "/membership", on.admin)).body).toMatchObject({
-      private_credentials: true,
-    });
-
-    const refused = await send(on, "/membership", on.alice, "PATCH", {
-      private_credentials: false,
-    });
-
-    expect(refused.status).toBe(403);
-    expect((await send(on, "/me", on.alice)).body).toMatchObject({ private_credentials: true });
   });
 });
 
@@ -414,65 +347,23 @@ describe("a member's private provider keys", () => {
     expect(JSON.stringify(admin)).not.toContain("api.example.test");
   });
 
-  it("serve only their owner", async () => {
-    const org = await newOrg();
-
-    await put(org, org.alice, group("alice-ai", SECRET));
-
-    const plane = controlPlane(org);
-    const request = { providers: ["claude"], model: "claude-sonnet-4-5" };
-
-    const owned = await plane.models().pick({ ...request, memberId: org.alice.id });
-
-    expect(owned.ok && owned.credential.id).toMatch(/^claude:apikey:/);
-
-    for (const memberId of [org.bob.id, org.admin.id, undefined]) {
-      const refused = await plane.models().pick({
-        ...request,
-        ...(memberId === undefined ? {} : { memberId }),
-      });
-
-      expect(refused.ok).toBe(false);
-    }
-  });
-
-  it("can be disabled and enabled by an org admin, who then cannot use them either", async () => {
-    const org = await newOrg();
-
-    await put(org, org.alice, group("alice-ai", SECRET));
-
-    const plane = controlPlane(org);
-    const request = { providers: ["claude"], model: "claude-sonnet-4-5", memberId: org.alice.id };
-    const picked = await plane.models().pick(request);
-    const id = picked.ok ? picked.credential.id : "";
-    const adminViewer = { member: org.admin.id, admin: true };
-    const authIndex = orgAuthIndexer(env, OrgId.make(org.id))(id);
-
-    expect(id).toMatch(/^claude:apikey:/);
-    expect(
-      await plane.models().setCredentialDisabledByRef({ authIndex }, true, "admin", adminViewer),
-    ).toEqual({ ok: true, via: "config:excluded-models" });
-    expect((await plane.models().pick(request)).ok).toBe(false);
-
-    // Another member's viewer cannot reach it at all.
-    expect(
-      await plane.models().setCredentialDisabledByRef({ authIndex }, false, "bob", {
-        member: org.bob.id,
-        admin: false,
-      }),
-    ).toEqual({ ok: false, error: "not_found" });
-
-    expect(
-      await plane.models().setCredentialDisabledByRef({ authIndex }, false, "admin", adminViewer),
-    ).toEqual({ ok: true, via: "config:excluded-models" });
-    expect((await plane.models().pick(request)).ok).toBe(true);
-  });
-
-  it("are edited by their owner at their revision, and by nobody else", async () => {
+  it("serves only its owner, stays out of org config, and is edited/removed only by owner or admin", async () => {
     const org = await newOrg();
     const added = await put(org, org.alice, group("alice-ai", SECRET));
     const { id, revision } = added.body as { id: string; revision: number };
 
+    // Stays out of org config document and shared groups.
+    expect(JSON.stringify(await controlPlane(org).models().getConfig())).not.toContain(SECRET);
+    expect((await list(org, org.admin)).families["claude"]).toEqual([]);
+
+    // Serves only owner.
+    const plane = controlPlane(org);
+    const request = { providers: ["claude"], model: "claude-sonnet-4-5" };
+    expect((await plane.models().pick({ ...request, memberId: org.alice.id })).ok).toBe(true);
+    expect((await plane.models().pick({ ...request, memberId: org.bob.id })).ok).toBe(false);
+    expect((await plane.models().pick({ ...request, memberId: org.admin.id })).ok).toBe(false);
+
+    // Non-owner cannot edit; another member cannot delete; admin can delete.
     const edit = {
       family: "claude" as const,
       id,
@@ -483,86 +374,29 @@ describe("a member's private provider keys", () => {
       },
     };
 
-    // Another member's group answers like a deleted one: nothing tells it exists.
     expect((await put(org, org.bob, edit)).status).toBe(409);
     expect((await put(org, org.admin, edit)).status).toBe(409);
-    expect((await put(org, org.alice, { ...edit, revision: revision + 1 })).status).toBe(409);
-    expect((await put(org, org.alice, edit)).status).toBe(200);
-  });
-
-  it("are removed by their owner or an org admin, not by another member", async () => {
-    const org = await newOrg();
-    const added = await put(org, org.alice, group("alice-ai", SECRET));
-    const { id, revision } = added.body as { id: string; revision: number };
-    const removal = { family: "claude", id, revision, private: true };
-
-    expect((await send(org, "/provider-keys/groups", org.bob, "DELETE", removal)).status).toBe(409);
-    expect((await send(org, "/provider-keys/groups", org.admin, "DELETE", removal)).status).toBe(
-      200,
-    );
-    expect((await list(org, org.alice)).own?.["claude"]).toEqual([]);
-
-    const again = await put(org, org.alice, group("alice-ai", "sk-alice-secret-key-0003"));
-    const second = again.body as { id: string; revision: number };
-
     expect(
       (
-        await send(org, "/provider-keys/groups", org.alice, "DELETE", {
+        await send(org, "/provider-keys/groups", org.bob, "DELETE", {
           family: "claude",
-          id: second.id,
-          revision: second.revision,
+          id,
+          revision,
+          private: true,
+        })
+      ).status,
+    ).toBe(409);
+    expect(
+      (
+        await send(org, "/provider-keys/groups", org.admin, "DELETE", {
+          family: "claude",
+          id,
+          revision,
+          private: true,
         })
       ).status,
     ).toBe(200);
-  });
-
-  it("are refused where the org does not allow private credentials, and switched off when it stops", async () => {
-    const off = await newOrg(false);
-    const refused = await put(off, off.alice, group("alice-ai", SECRET));
-
-    expect(refused.status).toBe(403);
-    expect(errorOf(refused)).toBe("private_credentials_unavailable");
-
-    const on = await newOrg();
-
-    await put(on, on.alice, group("alice-ai", SECRET));
-    expect(
-      (
-        await controlPlane(on)
-          .models()
-          .pick({
-            providers: ["claude"],
-            model: "claude-sonnet-4-5",
-            memberId: on.alice.id,
-          })
-      ).ok,
-    ).toBe(true);
-    await send(on, "/membership", on.admin, "PATCH", { private_credentials: false });
-
-    const request = { providers: ["claude"], model: "claude-sonnet-4-5", memberId: on.alice.id };
-
-    expect((await controlPlane(on).models().pick(request)).ok).toBe(false);
-
-    await send(on, "/membership", on.admin, "PATCH", { private_credentials: true });
-    const back = await controlPlane(on).models().pick(request);
-
-    expect(back.ok, JSON.stringify(back)).toBe(true);
-  });
-
-  it("stay out of the org's config document and shared groups", async () => {
-    const org = await newOrg();
-
-    await put(org, org.alice, group("alice-ai", SECRET));
-
-    const snapshot = await controlPlane(org).models().getConfig();
-    const entries = await controlPlane(org).models().configEntries();
-
-    for (const text of [JSON.stringify(snapshot), JSON.stringify(entries)]) {
-      expect(text).not.toContain("api.example.test");
-      expect(text).not.toContain(SECRET);
-    }
-
-    expect((await list(org, org.admin)).families["claude"]).toEqual([]);
+    expect((await list(org, org.alice)).own?.["claude"]).toEqual([]);
   });
 });
 

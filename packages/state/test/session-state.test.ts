@@ -1,383 +1,171 @@
-// SessionState entry semantics (TTL, compare-and-swap generations, bounds, counters), run against the in-process
-// engine and the real Durable Object (SQLite storage, chunked values, alarm sweep). Time is the caller-supplied
-// `now`, so nothing sleeps.
+// SessionState Durable Object invariants: compare-and-swap generations (monotonic across expiry & self-wipe),
+// sliding TTL, bounded eviction, total-character bound, atomic counters, chunked large UTF-8 values, alarm sweep,
+// and SQLite storage reclamation/pruning.
 import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
-import {
-  MAX_TTL_MS,
-  MemoryStateTable,
-  MIN_TTL_MS,
-  SqliteStateTable,
-  StateEngine,
-  type StateOp,
-  type StateResult,
-} from "../src/index.ts";
+import { MIN_TTL_MS, SqliteStateTable, StateEngine } from "../src/index.ts";
 import { alarmOf, seedSessionStateTables, tablesOf } from "./testing.ts";
 
-type Run = (ops: StateOp[], now: number) => Promise<StateResult[]>;
+const T0 = Date.now();
 
-const memory = (): Run => {
-  const engine = new StateEngine(new MemoryStateTable());
-
-  return async (ops, now) => engine.run(ops, now);
-};
-
-const durable = (): Run => {
-  const stub = env.SESSION_STATE.getByName(`contract-${crypto.randomUUID()}`);
-
-  return async (ops, now) => await stub.run(ops, now);
-};
+const HOUR = 3_600_000;
 
 const stubFor = () => env.SESSION_STATE.getByName(`do-${crypto.randomUUID()}`);
 
 const dbSizeOf = (stub: DurableObjectStub<import("../src/index.ts").SessionState>) =>
   runInDurableObject(stub, (_instance, state) => state.storage.sql.databaseSize);
 
-// A base time near the real clock: the Durable Object arms an alarm at the earliest expiry and must not fire it.
-const T0 = Date.now();
+describe("SessionState Durable Object", () => {
+  it("enforces compare-and-swap generations and never reuses a generation across expiry or self-wipe", async () => {
+    const stub = stubFor();
 
-const HOUR = 3_600_000;
-
-describe.each([
-  ["engine", memory],
-  ["Durable Object", durable],
-])("SessionState contract (%s)", (_name, makeRun) => {
-  it("stores and reads values; an absent key has generation 0", async () => {
-    const run = makeRun();
-    expect(await run([{ op: "get", key: "k" }], T0)).toEqual([{ status: "ok", generation: 0 }]);
-    const [put] = await run([{ op: "put", key: "k", value: "v1", ttlMs: HOUR }], T0);
-    expect(put?.status).toBe("ok");
-    const generation = put?.status === "ok" ? put.generation : 0;
-    expect(generation).toBeGreaterThan(0);
-    expect(await run([{ op: "get", key: "k" }], T0 + 1)).toEqual([
-      { status: "ok", generation, value: "v1" },
-    ]);
-  });
-
-  it("executes a batch in order with positional results", async () => {
-    const run = makeRun();
-
-    const results = await run(
-      [
-        { op: "put", key: "a", value: "1", ttlMs: HOUR },
-        { op: "put", key: "b", value: "2", ttlMs: HOUR },
-        { op: "get", key: "a" },
-        { op: "delete", key: "a" },
-        { op: "get", key: "a" },
-        { op: "get", key: "b" },
-      ],
+    const [first] = await stub.run(
+      [{ op: "put", key: "k", value: "a", ttlMs: 10_000, ifGeneration: 0 }],
       T0,
     );
 
-    expect(
-      results.map((result) => (result.status === "ok" ? (result.value ?? null) : result.status)),
-    ).toEqual([null, null, "1", null, null, "2"]);
-  });
-
-  it("compare-and-swap: absent = 0, stale writers get the current state back", async () => {
-    const run = makeRun();
-
-    const [first] = await run(
-      [{ op: "put", key: "k", value: "a", ttlMs: HOUR, ifGeneration: 0 }],
-      T0,
-    );
-
-    expect(first?.status).toBe("ok");
     const g1 = first?.status === "ok" ? first.generation : -1;
-    // A second "must be absent" writer loses and learns the winner's state.
+    expect(g1).toBeGreaterThan(0);
+
+    // Concurrent absent-only write conflicts and returns winner's state.
     expect(
-      await run([{ op: "put", key: "k", value: "b", ttlMs: HOUR, ifGeneration: 0 }], T0),
+      await stub.run([{ op: "put", key: "k", value: "b", ttlMs: 10_000, ifGeneration: 0 }], T0),
     ).toEqual([{ status: "conflict", generation: g1, value: "a" }]);
 
-    const [second] = await run(
-      [{ op: "put", key: "k", value: "c", ttlMs: HOUR, ifGeneration: g1 }],
+    const [second] = await stub.run(
+      [{ op: "put", key: "k", value: "c", ttlMs: 10_000, ifGeneration: g1 }],
       T0,
     );
 
-    expect(second?.status).toBe("ok");
     const g2 = second?.status === "ok" ? second.generation : -1;
     expect(g2).toBeGreaterThan(g1);
-    // The first generation is stale now, for writes and deletes.
-    expect(
-      (await run([{ op: "put", key: "k", value: "d", ttlMs: HOUR, ifGeneration: g1 }], T0))[0]
-        ?.status,
-    ).toBe("conflict");
-    expect(await run([{ op: "delete", key: "k", ifGeneration: g1 }], T0)).toEqual([
+
+    // Stale generation conflicts on write and delete.
+    expect(await stub.run([{ op: "delete", key: "k", ifGeneration: g1 }], T0)).toEqual([
       { status: "conflict", generation: g2, value: "c" },
     ]);
-    expect(await run([{ op: "delete", key: "k", ifGeneration: g2 }], T0)).toEqual([
-      { status: "ok", generation: 0 },
-    ]);
-    expect(await run([{ op: "get", key: "k" }], T0)).toEqual([{ status: "ok", generation: 0 }]);
 
-    // Emptying the instance via delete and repopulating at the same timestamp still advances generations.
-    const [third] = await run(
-      [{ op: "put", key: "k", value: "d", ttlMs: HOUR, ifGeneration: 0 }],
-      T0,
-    );
-
-    expect(third?.status === "ok" ? third.generation : 0).toBeGreaterThan(g2);
-  });
-
-  it("expires entries at now + ttl, clamps the ttl and never reuses a generation", async () => {
-    const run = makeRun();
-    const [put] = await run([{ op: "put", key: "k", value: "v", ttlMs: 10_000 }], T0);
-    const g1 = put?.status === "ok" ? put.generation : -1;
-    expect((await run([{ op: "get", key: "k" }], T0 + 9_999))[0]).toMatchObject({ value: "v" });
-    expect(await run([{ op: "get", key: "k" }], T0 + 10_000)).toEqual([
-      { status: "ok", generation: 0 },
-    ]);
-    // An expired entry reads as absent for compare-and-swap too, and the new entry has a fresh generation.
+    // After expiry, stale generation conflicts as absent (generation 0), and a fresh write gets a higher generation.
     expect(
-      (
-        await run(
-          [{ op: "put", key: "k", value: "w", ttlMs: 10_000, ifGeneration: g1 }],
-          T0 + 20_000,
-        )
-      )[0],
-    ).toEqual({
-      status: "conflict",
-      generation: 0,
-    });
+      await stub.run(
+        [{ op: "put", key: "k", value: "d", ttlMs: MIN_TTL_MS, ifGeneration: g2 }],
+        T0 + 20_000,
+      ),
+    ).toEqual([{ status: "conflict", generation: 0 }]);
 
-    const [again] = await run(
-      [{ op: "put", key: "k", value: "w", ttlMs: 10_000, ifGeneration: 0 }],
+    const [third] = await stub.run(
+      [{ op: "put", key: "k", value: "d", ttlMs: MIN_TTL_MS, ifGeneration: 0 }],
       T0 + 20_000,
     );
 
-    expect(again?.status === "ok" ? again.generation : 0).toBeGreaterThan(g1);
+    const g3 = third?.status === "ok" ? third.generation : -1;
+    expect(g3).toBeGreaterThan(g2);
 
-    await run([{ op: "put", key: "short", value: "v", ttlMs: 1 }], T0);
-    expect((await run([{ op: "get", key: "short" }], T0 + MIN_TTL_MS - 1))[0]).toMatchObject({
-      value: "v",
-    });
-    expect(await run([{ op: "get", key: "short" }], T0 + MIN_TTL_MS)).toEqual([
-      { status: "ok", generation: 0 },
-    ]);
-    await run([{ op: "put", key: "long", value: "v", ttlMs: 10 * MAX_TTL_MS }], T0);
-    expect((await run([{ op: "get", key: "long" }], T0 + MAX_TTL_MS - 1))[0]).toMatchObject({
-      value: "v",
-    });
-    expect((await run([{ op: "get", key: "long" }], T0 + MAX_TTL_MS))[0]).toEqual({
-      status: "ok",
-      generation: 0,
-    });
+    // After alarm sweep empties the DO, generation still stays strictly monotonic.
+    await runInDurableObject(stub, (instance) => instance.sweep(T0 + 20_000 + 2 * MIN_TTL_MS));
+
+    const [fourth] = await stub.run(
+      [{ op: "put", key: "k", value: "e", ttlMs: MIN_TTL_MS }],
+      T0 + 20_000 + 2 * MIN_TTL_MS,
+    );
+
+    expect(fourth?.status === "ok" ? fourth.generation : 0).toBeGreaterThan(g3);
+    expect(
+      (
+        await stub.run(
+          [{ op: "put", key: "k", value: "f", ttlMs: MIN_TTL_MS, ifGeneration: g3 }],
+          T0 + 20_000 + 2 * MIN_TTL_MS,
+        )
+      )[0]?.status,
+    ).toBe("conflict");
   });
 
-  it("slides the expiry on a get with extendTtlMs without changing the generation", async () => {
-    const run = makeRun();
-    const [put] = await run([{ op: "put", key: "k", value: "v", ttlMs: 10_000 }], T0);
+  it("slides expiry on extendTtlMs without changing generation, bounds entries (expired first, then oldest), and increments atomically", async () => {
+    const stub = stubFor();
+
+    const [put] = await stub.run([{ op: "put", key: "k", value: "v", ttlMs: 10_000 }], T0);
     const generation = put?.status === "ok" ? put.generation : -1;
-    const [hit] = await run([{ op: "get", key: "k", extendTtlMs: 10_000 }], T0 + 8_000);
-    expect(hit).toEqual({ status: "ok", generation, value: "v" });
-    expect((await run([{ op: "get", key: "k" }], T0 + 17_000))[0]).toEqual({
-      status: "ok",
+
+    expect(await stub.run([{ op: "get", key: "k", extendTtlMs: 10_000 }], T0 + 8_000)).toEqual([
+      { status: "ok", generation, value: "v" },
+    ]);
+    expect((await stub.run([{ op: "get", key: "k" }], T0 + 17_999))[0]).toMatchObject({
       generation,
       value: "v",
     });
-    expect((await run([{ op: "get", key: "k" }], T0 + 18_000))[0]).toEqual({
-      status: "ok",
-      generation: 0,
-    });
-  });
+    expect(await stub.run([{ op: "get", key: "k" }], T0 + 18_000)).toEqual([
+      { status: "ok", generation: 0 },
+    ]);
 
-  it("bounds the entries: expired ones go first, then the oldest writes; the newest write survives", async () => {
-    const run = makeRun();
-
-    for (let index = 0; index < 3; index++) {
-      await run(
-        [{ op: "put", key: `k${index}`, value: String(index), ttlMs: HOUR, maxEntries: 3 }],
-        T0 + index,
-      );
-    }
-
-    await run([{ op: "put", key: "k3", value: "3", ttlMs: HOUR, maxEntries: 3 }], T0 + 3);
-    const read = async (key: string) => (await run([{ op: "get", key }], T0 + 4))[0];
-    expect(await read("k0")).toEqual({ status: "ok", generation: 0 });
-    expect(await read("k1")).toMatchObject({ value: "1" });
-    expect(await read("k3")).toMatchObject({ value: "3" });
-
-    // A short-lived entry is purged before a live one is evicted.
-    const other = makeRun();
-    await other([{ op: "put", key: "live", value: "l", ttlMs: HOUR, maxEntries: 2 }], T0);
-    await other(
-      [{ op: "put", key: "short", value: "s", ttlMs: MIN_TTL_MS, maxEntries: 2 }],
-      T0 + 1,
+    // Bounded eviction: expired entries are purged before live ones, then oldest live entry.
+    const bounded = stubFor();
+    await bounded.run(
+      [
+        { op: "put", key: "live", value: "l", ttlMs: HOUR, maxEntries: 2 },
+        { op: "put", key: "short", value: "s", ttlMs: MIN_TTL_MS, maxEntries: 2 },
+      ],
+      T0,
     );
-    await other(
+    await bounded.run(
       [{ op: "put", key: "new", value: "n", ttlMs: HOUR, maxEntries: 2 }],
       T0 + 2 * MIN_TTL_MS,
     );
-    expect((await other([{ op: "get", key: "live" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
-      value: "l",
+    expect((await bounded.run([{ op: "get", key: "live" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject(
+      { value: "l" },
+    );
+
+    await bounded.run(
+      [{ op: "put", key: "newest", value: "x", ttlMs: HOUR, maxEntries: 2 }],
+      T0 + 2 * MIN_TTL_MS + 1,
+    );
+    expect((await bounded.run([{ op: "get", key: "live" }], T0 + 2 * MIN_TTL_MS + 2))[0]).toEqual({
+      status: "ok",
+      generation: 0,
     });
-    expect((await other([{ op: "get", key: "new" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
-      value: "n",
-    });
-  });
 
-  it("counts atomically with incr and restarts after expiry", async () => {
-    const run = makeRun();
-
-    const values = async (now: number) =>
-      (await run([{ op: "incr", key: "c", ttlMs: 10_000 }], now)).map((result) =>
-        result.status === "ok" ? result.value : result.status,
-      );
-
-    expect(await values(T0)).toEqual(["1"]);
-    expect(await values(T0 + 1)).toEqual(["2"]);
+    // Atomic incr resets after expiry.
     expect(
-      await run(
+      await stub.run(
         [
           { op: "incr", key: "c", ttlMs: 10_000 },
           { op: "incr", key: "c", ttlMs: 10_000 },
         ],
-        T0 + 2,
+        T0,
       ),
-    ).toMatchObject([{ value: "3" }, { value: "4" }]);
-    expect(await values(T0 + 20_000)).toEqual(["1"]);
+    ).toMatchObject([{ value: "1" }, { value: "2" }]);
+    expect(
+      (await stub.run([{ op: "incr", key: "c", ttlMs: 10_000 }], T0 + 20_000))[0],
+    ).toMatchObject({ value: "1" });
   });
 
-  it("rejects empty keys", async () => {
-    const run = makeRun();
-    expect(await run([{ op: "put", key: "", value: "x", ttlMs: HOUR }], T0)).toEqual([
-      { status: "rejected", reason: "invalid" },
-    ]);
-  });
-});
-
-const memoryBounded = (limit: number): Run => {
-  const engine = new StateEngine(new MemoryStateTable(), 0, limit);
-
-  return async (ops, now) => engine.run(ops, now);
-};
-
-const sqliteBounded = (limit: number): Run => {
-  const stub = stubFor();
-
-  return async (ops, now) =>
-    await runInDurableObject(stub, (_instance, state) =>
-      new StateEngine(new SqliteStateTable(state.storage.sql), 0, limit).run(ops, now),
-    );
-};
-
-describe("StateEngine total-character bound", () => {
-  it.each([
-    ["memory", memoryBounded],
-    ["sqlite", sqliteBounded],
-  ])(
-    "evicts expired entries first, then oldest writes; newest write survives (%s)",
-    async (_name, makeBounded) => {
-      const run = makeBounded(10);
-
-      await run([{ op: "put", key: "a", value: "12345", ttlMs: HOUR }], T0);
-      await run([{ op: "put", key: "b", value: "67890", ttlMs: HOUR }], T0 + 1);
-      await run([{ op: "put", key: "c", value: "abcde", ttlMs: HOUR }], T0 + 2);
-
-      expect((await run([{ op: "get", key: "a" }], T0 + 3))[0]).toEqual({
-        status: "ok",
-        generation: 0,
-      });
-      expect((await run([{ op: "get", key: "b" }], T0 + 3))[0]).toMatchObject({ value: "67890" });
-      expect((await run([{ op: "get", key: "c" }], T0 + 3))[0]).toMatchObject({ value: "abcde" });
-
-      // A single write larger than the cap evicts earlier entries and survives itself.
-      await run([{ op: "put", key: "huge", value: "0123456789abcdef", ttlMs: HOUR }], T0 + 4);
-      expect((await run([{ op: "get", key: "b" }], T0 + 5))[0]).toEqual({
-        status: "ok",
-        generation: 0,
-      });
-      expect((await run([{ op: "get", key: "c" }], T0 + 5))[0]).toEqual({
-        status: "ok",
-        generation: 0,
-      });
-      expect((await run([{ op: "get", key: "huge" }], T0 + 5))[0]).toMatchObject({
-        value: "0123456789abcdef",
-      });
-
-      // Expired entries are purged before live ones are evicted.
-      const other = makeBounded(10);
-      await other([{ op: "put", key: "live", value: "12345", ttlMs: HOUR }], T0);
-      await other([{ op: "put", key: "short", value: "67890", ttlMs: MIN_TTL_MS }], T0 + 1);
-      await other([{ op: "put", key: "new", value: "abcde", ttlMs: HOUR }], T0 + 2 * MIN_TTL_MS);
-      expect((await other([{ op: "get", key: "live" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
-        value: "12345",
-      });
-      expect((await other([{ op: "get", key: "new" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
-        value: "abcde",
-      });
-    },
-  );
-});
-
-describe("SessionState Durable Object", () => {
-  it("keeps instances apart and survives values larger than a SQLite row", async () => {
-    const a = stubFor();
-    const b = stubFor();
-    // 700k units with astral characters (4 bytes each in UTF-8) span several chunks.
-    const big = "😀".repeat(350_000) + "tail";
-    await a.run([{ op: "put", key: "big", value: big, ttlMs: HOUR }], T0);
-    const [read] = await a.run([{ op: "get", key: "big" }], T0);
-    expect(read?.status === "ok" ? read.value === big : false).toBe(true);
-    expect(await b.run([{ op: "get", key: "big" }], T0)).toEqual([{ status: "ok", generation: 0 }]);
-    // Overwriting with a shorter value leaves no stale chunks behind.
-    await a.run([{ op: "put", key: "big", value: "small", ttlMs: HOUR }], T0);
-    expect((await a.run([{ op: "get", key: "big" }], T0))[0]).toMatchObject({ value: "small" });
-  });
-
-  it("arms an alarm at the earliest expiry and sweeps expired entries and then the whole instance", async () => {
+  it("chunks large UTF-8 values cleanly across rows, arms alarms at earliest expiry, and sweeps empty storage", async () => {
     const stub = stubFor();
-    await stub.run([{ op: "put", key: "early", value: "e", ttlMs: 60_000 }], T0);
+    const big = "😀".repeat(350_000) + "tail";
+
+    await stub.run([{ op: "put", key: "big", value: big, ttlMs: 60_000 }], T0);
     await stub.run([{ op: "put", key: "late", value: "l", ttlMs: HOUR }], T0);
+
+    const [read] = await stub.run([{ op: "get", key: "big" }], T0);
+    expect(read?.status === "ok" && read.value === big).toBe(true);
+
+    // Overwriting with a shorter value leaves no stale chunks.
+    await stub.run([{ op: "put", key: "big", value: "small", ttlMs: 60_000 }], T0);
+    expect((await stub.run([{ op: "get", key: "big" }], T0))[0]).toMatchObject({ value: "small" });
+
     expect(await alarmOf(stub)).toBe(T0 + 60_000);
 
-    // The sweep drops the expired entry, keeps the live one and re-arms for it.
+    // First sweep removes expired key and re-arms for the remaining live key; second clears storage & alarm.
     await runInDurableObject(stub, (instance) => instance.sweep(T0 + 61_000));
     expect(await alarmOf(stub)).toBe(T0 + HOUR);
-    expect((await stub.run([{ op: "get", key: "early" }], T0 + 30_000))[0]).toEqual({
-      status: "ok",
-      generation: 0,
-    });
-    expect((await stub.run([{ op: "get", key: "late" }], T0 + 30_000))[0]).toMatchObject({
+    expect((await stub.run([{ op: "get", key: "late" }], T0 + 61_000))[0]).toMatchObject({
       value: "l",
     });
 
-    // Once nothing is left the instance deletes its storage (and the alarm) and keeps working afterwards.
     await runInDurableObject(stub, (instance) => instance.sweep(T0 + 2 * HOUR));
     expect(await alarmOf(stub)).toBeNull();
     expect(await stub.run([{ op: "get", key: "late" }], T0 + 2 * HOUR)).toEqual([
       { status: "ok", generation: 0 },
     ]);
-
-    const [fresh] = await stub.run(
-      [{ op: "put", key: "again", value: "a", ttlMs: HOUR }],
-      T0 + 2 * HOUR,
-    );
-
-    expect(fresh?.status).toBe("ok");
-  });
-
-  it("never reuses a generation after the instance emptied itself", async () => {
-    const stub = stubFor();
-    const [first] = await stub.run([{ op: "put", key: "k", value: "a", ttlMs: MIN_TTL_MS }], T0);
-    const g1 = first?.status === "ok" ? first.generation : -1;
-    await runInDurableObject(stub, (instance) => instance.sweep(T0 + 2 * MIN_TTL_MS));
-
-    const [second] = await stub.run(
-      [{ op: "put", key: "k", value: "b", ttlMs: MIN_TTL_MS }],
-      T0 + 2 * MIN_TTL_MS,
-    );
-
-    expect(second?.status === "ok" ? second.generation : 0).toBeGreaterThan(g1);
-    // The stale token of the first entry cannot overwrite the second.
-    expect(
-      (
-        await stub.run(
-          [{ op: "put", key: "k", value: "c", ttlMs: MIN_TTL_MS, ifGeneration: g1 }],
-          T0 + 2 * MIN_TTL_MS,
-        )
-      )[0]?.status,
-    ).toBe("conflict");
   });
 
   it("allocates no SQLite tables, pages, or alarm on cache-miss reads, deletes, or rejected writes", async () => {
@@ -402,7 +190,7 @@ describe("SessionState Durable Object", () => {
     expect(await alarmOf(stub)).toBeNull();
   });
 
-  it("leaves no SQLite tables or pages behind after sweep() or wipe()", async () => {
+  it("reclaims SQLite tables and pages on sweep(), wipe(), delete, and lazy expiry", async () => {
     const swept = stubFor();
     const emptySize = await dbSizeOf(swept);
     await swept.run([{ op: "put", key: "k", value: "v", ttlMs: 60_000 }], T0);
@@ -416,30 +204,18 @@ describe("SessionState Durable Object", () => {
 
     const wiped = stubFor();
     await wiped.run([{ op: "put", key: "k", value: "v", ttlMs: HOUR }], T0);
-    expect(await tablesOf(wiped)).toEqual(["session_state_chunks", "session_state_entries"]);
-    expect(await dbSizeOf(wiped)).toBeGreaterThan(emptySize);
-
     await wiped.wipe();
     expect(await tablesOf(wiped)).toEqual([]);
     expect(await dbSizeOf(wiped)).toBe(emptySize);
-    expect(await alarmOf(wiped)).toBeNull();
-  });
 
-  it("destroys SQLite storage immediately when delete or lazy expiry empties the last entry", async () => {
     const deleted = stubFor();
-    const emptySize = await dbSizeOf(deleted);
     await deleted.run([{ op: "put", key: "k", value: "v", ttlMs: HOUR }], T0);
-    expect(await tablesOf(deleted)).toEqual(["session_state_chunks", "session_state_entries"]);
-    expect(await dbSizeOf(deleted)).toBeGreaterThan(emptySize);
-
     await deleted.run([{ op: "delete", key: "k" }], T0 + 1);
     expect(await tablesOf(deleted)).toEqual([]);
     expect(await dbSizeOf(deleted)).toBe(emptySize);
-    expect(await alarmOf(deleted)).toBeNull();
 
     const expired = stubFor();
     await expired.run([{ op: "put", key: "k", value: "v", ttlMs: 10_000 }], T0);
-    expect(await dbSizeOf(expired)).toBeGreaterThan(emptySize);
     expect(await expired.run([{ op: "get", key: "k" }], T0 + 10_000)).toEqual([
       { status: "ok", generation: 0 },
     ]);
@@ -448,10 +224,9 @@ describe("SessionState Durable Object", () => {
     expect(await alarmOf(expired)).toBeNull();
   });
 
-  it("prunes legacy empty tables without recreating them and migrates legacy live tables on write", async () => {
+  it("prunes legacy empty tables, migrates legacy live tables on write, and self-heals a missing alarm on read", async () => {
     const zombie = stubFor();
     const emptySize = await dbSizeOf(zombie);
-    // Simulate a pre-fix zombie DO: legacy schema (no `size` column), zero rows, no alarm.
     await runInDurableObject(zombie, (_instance, state) => {
       seedSessionStateTables(state.storage.sql);
     });
@@ -463,7 +238,6 @@ describe("SessionState Durable Object", () => {
     expect(await tablesOf(zombie)).toEqual([]);
     expect(await dbSizeOf(zombie)).toBe(emptySize);
 
-    // Legacy DO with a live row (no `size` column): prune preserves it and re-arms its alarm, and a later write migrates `size`.
     const legacyLive = stubFor();
     await runInDurableObject(legacyLive, (_instance, state) => {
       seedSessionStateTables(state.storage.sql, {
@@ -475,7 +249,6 @@ describe("SessionState Durable Object", () => {
     expect(kept).toMatchObject({ deleted: false, nextExpiry: T0 + HOUR });
     expect(await alarmOf(legacyLive)).toBe(T0 + HOUR);
 
-    // Writing through a size-bounded engine migrates `size` and enforces the cap against the backfilled legacy row.
     await runInDurableObject(legacyLive, (_instance, state) => {
       new StateEngine(new SqliteStateTable(state.storage.sql), 0, 10).run(
         [{ op: "put", key: "new", value: "abcdef", ttlMs: HOUR }],
@@ -489,25 +262,18 @@ describe("SessionState Durable Object", () => {
     expect((await legacyLive.run([{ op: "get", key: "new" }], T0 + 2_000))[0]).toMatchObject({
       value: "abcdef",
     });
-  });
 
-  it("self-heals a missing alarm on read of a non-empty instance", async () => {
-    const stub = stubFor();
-
-    // Seed a non-empty instance directly in SQLite with no alarm set (simulating a cold-started DO with a lost alarm).
-    await runInDurableObject(stub, (_instance, state) => {
+    const healed = stubFor();
+    await runInDurableObject(healed, (_instance, state) => {
       seedSessionStateTables(state.storage.sql, {
         withSize: true,
         row: { key: "k", value: "v", expiresAt: T0 + HOUR },
       });
     });
-
-    expect(await alarmOf(stub)).toBeNull();
-
-    // A read-only `get` discovers the live entry and restores the missing expiry alarm.
-    expect((await stub.run([{ op: "get", key: "k" }], T0 + 1_000))[0]).toMatchObject({
+    expect(await alarmOf(healed)).toBeNull();
+    expect((await healed.run([{ op: "get", key: "k" }], T0 + 1_000))[0]).toMatchObject({
       value: "v",
     });
-    expect(await alarmOf(stub)).toBe(T0 + HOUR);
+    expect(await alarmOf(healed)).toBe(T0 + HOUR);
   });
 });

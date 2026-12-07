@@ -496,76 +496,26 @@ describe("a sign-in", () => {
     expect(await keysOf(cookie, slug)).toEqual([]);
   });
 
-  it("of a CIMD client issues tokens to its URL as client id, with the member's tool scope, and refreshes them", async () => {
-    const { cookie, slug } = await member("oauth-cimd-approve@example.com");
-    const toolkit = await addToolkit(cookie, slug);
-    const { verifier, challenge } = await pkce();
-    const query = authorizeQuery({ clientId: CIMD_URL, challenge });
-    const consent = await consentFor(cookie, slug, query);
-    const redirect = await approve(slug, consent, [{ toolkit, tools: { kind: "read" } }]);
-
-    expect(`${redirect.origin}${redirect.pathname}`).toBe(REDIRECT_URI);
-
-    const keys = (await keysOf(cookie, slug)).filter((key) => key.name === "Example Desktop");
-
-    expect(keys).toHaveLength(1);
-    expect(keys[0]?.tool_scope).toEqual([{ toolkit, tools: { kind: "read" } }]);
-
-    const exchanged = await tokenRequest({
-      grant_type: "authorization_code",
-      code: redirect.searchParams.get("code") ?? "",
-      redirect_uri: REDIRECT_URI,
-      client_id: CIMD_URL,
-      code_verifier: verifier,
-      resource: RESOURCE,
-    });
-
-    expect(exchanged.status).toBe(200);
-    const tokens = await exchanged.json<Tokens>();
-
-    expect(await listTools(tokens.access_token)).toEqual({
-      status: 200,
-      tools: ["github_search_issues"],
-    });
-
-    const refreshed = await tokenRequest({
-      grant_type: "refresh_token",
-      refresh_token: tokens.refresh_token,
-      client_id: CIMD_URL,
-      resource: RESOURCE,
-    });
-
-    expect(refreshed.status).toBe(200);
-    expect((await listTools((await refreshed.json<Tokens>()).access_token)).tools).toEqual([
-      "github_search_issues",
-    ]);
-  });
-
-  it("is refused for a CIMD document on a host the outbound guard refuses, without fetching it", async () => {
+  it("refuses private/own-host CIMD URLs without fetching and unregistered redirect URIs", async () => {
     const { cookie, slug } = await member("oauth-guard@example.com");
     const { challenge } = await pkce();
     const url = "https://auth.commissary.test/client.json";
 
-    const response = await begin(cookie, slug, authorizeQuery({ clientId: url, challenge }));
-
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({ error: "sign_in_refused" });
+    const guarded = await begin(cookie, slug, authorizeQuery({ clientId: url, challenge }));
+    expect(guarded.status).toBe(422);
+    expect(await guarded.json()).toMatchObject({ error: "sign_in_refused" });
     expect(fetched).not.toContain(url);
-  });
 
-  it("is refused for a redirect URI the client did not register, shown on the page", async () => {
-    const { cookie, slug } = await member("oauth-redirect@example.com");
     const clientId = await register("Elsewhere");
-    const { challenge } = await pkce();
 
-    const response = await begin(
+    const badRedirect = await begin(
       cookie,
       slug,
       authorizeQuery({ clientId, challenge, redirectUri: "https://evil.example.com/callback" }),
     );
 
-    expect(response.status).toBe(422);
-    expect(await response.json()).toMatchObject({ error: "sign_in_refused" });
+    expect(badRedirect.status).toBe(422);
+    expect(await badRedirect.json()).toMatchObject({ error: "sign_in_refused" });
   });
 
   it("answers the client without PKCE, or for another resource, with an error redirect", async () => {

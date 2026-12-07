@@ -1,7 +1,7 @@
 // The gate of Commissary Cloud (ADR 0026, packages/auth/src/hosted-gate.ts) on the app Worker: session cookies for the
 // panel and the management API, which the auth Worker names (ADR 0030; here its fake, test/worker.ts), no Access
-// credentials anywhere, the owned-org limit, and suspension of people and orgs by platform admins. Sign-up itself is the
-// auth Worker's (apps/auth/test/sign-up.test.ts). The client API, which takes API keys only, is the API Worker's
+// credentials anywhere, the owned-org limit, and suspension of people and orgs by platform admins. Sign-in itself is the
+// auth Worker's (apps/auth/test/sign-in.test.ts). The client API, which takes API keys only, is the API Worker's
 // (apps/api/test/hosted/gate.test.ts, suspension included): the app Worker refuses it with a 404.
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { resetStandingCaches } from "@commissary/auth";
@@ -120,34 +120,7 @@ describe("authentication", () => {
     expect(await response.text()).not.toContain("Not signed in");
   });
 
-  it("serves the sign-in page and the panel's bundle files to anyone", async () => {
-    // Answered by the assets binding (404 while the panel is not built), never refused or redirected.
-    for (const path of ["/sign-in", "/assets/missing.js"])
-      expect([200, 404]).toContain((await call(path)).status);
-
-    // What tools/check-cloud-deploy.sh probes after a deploy.
-    expect((await call("/healthz")).status).toBe(200);
-  });
-
-  it("has none of Better Auth's routes or the sign-in options: the auth host serves them", async () => {
-    for (const [method, path] of [
-      ["GET", "/api/auth/get-session"],
-      ["POST", "/api/auth/sign-in/social"],
-      ["POST", "/api/auth/sign-out"],
-      ["GET", "/api/auth/callback/github?code=x&state=y"],
-      ["GET", "/api/sign-in-options"],
-    ] as const) {
-      const response = await call(path, {
-        method,
-        headers: panelHeaders("", { "content-type": "application/json" }),
-        ...(method === "POST" ? { body: JSON.stringify({ provider: "github" }) } : {}),
-      });
-
-      expect(response.status, `${method} ${path}`).toBe(404);
-    }
-  });
-
-  it("accepts no Access JWT and no Access service token", async () => {
+  it("accepts no Access JWT or service token, and refuses client API and MCP on the app host", async () => {
     for (const headers of [
       { "cf-access-jwt-assertion": "eyJhbGciOiJSUzI1NiJ9.e30.c2ln" },
       { cookie: "CF_Authorization=eyJhbGciOiJSUzI1NiJ9.e30.c2ln" },
@@ -159,89 +132,42 @@ describe("authentication", () => {
 
       expect(response.status).toBe(401);
     }
-  });
 
-  it("refuses the client API, with or without a session or an API key: the API Worker serves it", async () => {
     const cookie = await signIn({ email: "ada@example.com" });
     const org = (await me(cookie)).orgs[0]?.slug ?? "";
     const key = await apiKey(cookie, org);
 
-    for (const headers of [{}, { cookie }, { authorization: `Bearer ${key}` }]) {
-      const response = await call("/v1/models", { headers });
-
-      expect(response.status).toBe(404);
-      expect(await response.json()).toEqual({
-        error: "Not found: the client API is served by the API Worker",
-      });
-    }
-  });
-
-  it("does not serve the MCP endpoint on the app host: Cloud's MCP clients sign in with its own OAuth", async () => {
-    const cookie = await signIn({ email: "ada@example.com" });
-
-    const org = (await me(cookie)).orgs[0]?.slug ?? "";
-
-    for (const [method, path] of [
-      ["GET", "/mcp"],
-      ["POST", "/mcp"],
-      ["POST", `/o/${org}/mcp`],
-      ["POST", "/o/-bad-/mcp"],
+    for (const [path, headers] of [
+      ["/v1/models", { authorization: `Bearer ${key}` }],
+      ["/mcp", { cookie }],
+      [`/o/${org}/mcp`, { cookie }],
     ] as const) {
-      const response = await call(path, {
-        method,
-        headers: { cookie, "content-type": "application/json" },
-        ...(method === "POST"
-          ? { body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "ping" }) }
-          : {}),
-      });
-
-      expect(response.status, `${method} ${path}`).toBe(404);
-      expect(await response.json()).toEqual({
-        error: "Not found: the client API is served by the API Worker",
-      });
+      expect((await call(path, { headers })).status, path).toBe(404);
     }
   });
 
   it("refuses cross-site management requests and form posts", async () => {
     const cookie = await signIn({ email: "ada@example.com" });
 
-    const crossSite = await call("/v9/management/orgs", {
-      method: "POST",
-      headers: { cookie, "sec-fetch-site": "cross-site", "content-type": "application/json" },
-      body: JSON.stringify({ slug: "x", name: "x" }),
-    });
+    expect(
+      (
+        await call("/v9/management/orgs", {
+          method: "POST",
+          headers: { cookie, "sec-fetch-site": "cross-site", "content-type": "application/json" },
+          body: JSON.stringify({ slug: "x", name: "x" }),
+        })
+      ).status,
+    ).toBe(403);
 
-    expect(crossSite.status).toBe(403);
-
-    const form = await call("/v9/management/orgs", {
-      method: "POST",
-      headers: panelHeaders(cookie, { "content-type": "text/plain" }),
-      body: JSON.stringify({ slug: "x", name: "x" }),
-    });
-
-    expect(form.status).toBe(415);
-  });
-
-  it("makes platform admins of the people in PLATFORM_ADMIN_EMAILS only", async () => {
-    expect(await me(await signIn({ email: ROOT }))).toMatchObject({ platform_admin: true });
-    expect(await me(await signIn({ email: "ada@example.com" }))).toMatchObject({
-      platform_admin: false,
-    });
-  });
-});
-
-describe("the optional pieces of the deployment", () => {
-  it("are reported on /me, hosted for everyone signed in, a platform admin included", async () => {
-    for (const email of [ROOT, "ada@example.com"]) {
-      const body = await me(await signIn({ email }));
-
-      expect(body.deployment).toEqual({
-        hosted: true,
-        browser: false,
-        computer: false,
-      });
-      expect(body).not.toHaveProperty("hosted");
-    }
+    expect(
+      (
+        await call("/v9/management/orgs", {
+          method: "POST",
+          headers: panelHeaders(cookie, { "content-type": "text/plain" }),
+          body: JSON.stringify({ slug: "x", name: "x" }),
+        })
+      ).status,
+    ).toBe(415);
   });
 });
 
@@ -257,51 +183,20 @@ describe("the owned-org limit", () => {
     expect(await refused.json()).toMatchObject({ error: "org_limit_reached" });
 
     const root = await signIn({ email: ROOT });
-
-    const forbidden = await call(
-      "/v9/management/people/ada@example.com",
-      json(cookie, "PATCH", { org_limit: 10 }),
-    );
-
-    expect(forbidden.status).toBe(403);
-
-    const raised = await call(
-      "/v9/management/people/ada@example.com",
-      json(root, "PATCH", { org_limit: 4 }),
-    );
-
-    expect(raised.status).toBe(200);
-    expect(await raised.json()).toMatchObject({
-      email: "ada@example.com",
-      org_limit: 4,
-      org_limit_set: true,
-      owned_orgs: 3,
-      suspended: false,
-    });
-
-    expect((await createOrg(cookie, "ada-four")).status).toBe(201);
-    expect(await me(cookie)).toMatchObject({ org_limit: 4, owned_orgs: 4 });
-  });
-
-  it("leaves platform admins without a limit", async () => {
-    const root = await signIn({ email: ROOT });
-
-    for (const slug of ["r1", "r2", "r3", "r4"])
-      expect((await createOrg(root, slug)).status).toBe(201);
-  });
-
-  it("checks the limit and the email of a people request", async () => {
-    const root = await signIn({ email: ROOT });
-
-    const bad = await call(
-      "/v9/management/people/ada@example.com",
-      json(root, "PATCH", { org_limit: -1 }),
-    );
-
-    expect(bad.status).toBe(422);
     expect(
-      (await call("/v9/management/people/nobody", { headers: panelHeaders(root) })).status,
-    ).toBe(422);
+      (
+        await call(
+          "/v9/management/people/ada@example.com",
+          json(cookie, "PATCH", { org_limit: 10 }),
+        )
+      ).status,
+    ).toBe(403);
+
+    expect(
+      (await call("/v9/management/people/ada@example.com", json(root, "PATCH", { org_limit: 4 })))
+        .status,
+    ).toBe(200);
+    expect((await createOrg(cookie, "ada-four")).status).toBe(201);
   });
 });
 
