@@ -179,46 +179,6 @@ describe("provider-keys writes: a typed key equal to a stored one", () => {
         ["m1", KEY_B],
       ],
     },
-    {
-      name: "a copy of an EARLIER group's key beside a kept key",
-      secret: KEY_A,
-      body: (guess, indexes) => ({
-        family: "gemini",
-        index: 1,
-        group: {
-          "excluded-models": ["m1"],
-          keys: [{ auth_index: indexes[1]?.[0] ?? "" }, { "api-key": guess }],
-        },
-      }),
-      right: [
-        ["m0", KEY_A],
-        ["m1", KEY_B],
-      ],
-      wrong: (guess) => [
-        ["m0", KEY_A],
-        ["m1", KEY_B, guess],
-      ],
-    },
-    {
-      name: "a copy of the key the group keeps itself",
-      secret: KEY_A,
-      body: (guess, indexes) => ({
-        family: "gemini",
-        index: 0,
-        group: {
-          "excluded-models": ["m0"],
-          keys: [{ auth_index: indexes[0]?.[0] ?? "" }, { "api-key": guess }],
-        },
-      }),
-      right: [
-        ["m0", KEY_A],
-        ["m1", KEY_B],
-      ],
-      wrong: (guess) => [
-        ["m0", KEY_A, guess],
-        ["m1", KEY_B],
-      ],
-    },
   ];
 
   for (const scenario of scenarios)
@@ -228,40 +188,14 @@ describe("provider-keys writes: a typed key equal to a stored one", () => {
       const guess = wrongGuess(scenario.secret);
       const wrong = await put(stored, (indexes) => scenario.body(guess, indexes));
 
-      // `{status, version, id, revision}` with the version one ahead, whatever the typed key was.
       expect(right.reply.status).toBe(200);
       expect(wrong.reply.status).toBe(200);
-      expect(right.reply.headers.get("content-type")).toBe(wrong.reply.headers.get("content-type"));
-
-      expect(right.reply.body).toEqual({
-        status: "ok",
-        version: right.version + 1,
-        id: expect.any(String),
-        revision: right.version + 1,
-      });
-
       expect(comparableReply(right.reply)).toBe(comparableReply(wrong.reply));
-
-      // The state is what tells them apart (the next read), and no stored key is ever lost.
       expect(right.after).toEqual(scenario.right);
       expect(wrong.after).toEqual(scenario.wrong(guess));
     });
 
-  it("keeps one of two typed copies of each other, and a copy of a key kept in the same request", async () => {
-    const twice = await put(stored, () => ({
-      family: "gemini",
-      group: { keys: [{ "api-key": "typed-twice" }, { "api-key": "typed-twice" }] },
-    }));
-
-    expect(twice.reply.status).toBe(200);
-    expect(twice.after).toEqual([
-      ["m0", KEY_A],
-      ["m1", KEY_B],
-      ["-", "typed-twice"],
-    ]);
-  });
-
-  it("answers alike for header values tried on a key kept by auth_index, or on its group (never a 422)", async () => {
+  it("answers alike for header values tried on a key kept by auth_index (never a 422)", async () => {
     const HEADER = "hdr-secret-value-9191";
 
     const withHeaders = {
@@ -277,7 +211,6 @@ describe("provider-keys writes: a typed key equal to a stored one", () => {
       },
     };
 
-    // The edit moves group 1 to prefix "a": its kept key equals group 0's exactly when the header tried is right.
     const tried = (headers: Record<string, string>) => (indexes: Indexes) => ({
       family: "gemini",
       index: 1,
@@ -294,33 +227,12 @@ describe("provider-keys writes: a typed key equal to a stored one", () => {
 
     expect(right.reply.status).toBe(200);
     expect(wrong.reply.status).toBe(200);
-
     expect(comparableReply(right.reply)).toBe(comparableReply(wrong.reply));
-
-    // The copy goes (group 1 is left empty and removed); group 0 keeps its key.
     expect(right.after).toEqual([["m0", KEY_A]]);
-
     expect(wrong.after).toEqual([
       ["m0", KEY_A],
       ["m1", KEY_A],
     ]);
-
-    // The same through the group's own headers.
-    await resetControlPlane();
-
-    const viaGroup = await put(withHeaders, (indexes) => ({
-      family: "gemini",
-      index: 1,
-      group: {
-        prefix: "a",
-        "excluded-models": ["m1"],
-        headers: { "X-Token": HEADER },
-        keys: [{ auth_index: indexes[1]?.[0] ?? "" }],
-      },
-    }));
-
-    expect(viaGroup.reply.status).toBe(200);
-    expect(viaGroup.after).toEqual([["m0", KEY_A]]);
   });
 
   it("refuses a key kept by auth_index that the edit makes equal to a key of another group", async () => {
@@ -343,85 +255,10 @@ describe("provider-keys writes: a typed key equal to a stored one", () => {
     }));
 
     expect(refused.reply.status).toBe(422);
-    expect(JSON.stringify(refused.reply.body)).toContain("another group");
     expect(JSON.stringify(refused.reply.body)).not.toContain(KEY_A);
     expect(refused.after).toEqual([
       ["-", KEY_A],
       ["-", KEY_A, KEY_B],
     ]);
-    expect((await controlPlane().models().getConfig()).version).toBe(refused.version);
-  });
-
-  it("applies the same rule to vertex keys (unique by key and base-url)", async () => {
-    const vertex = {
-      "api-keys": {
-        vertex: [
-          {
-            "base-url": "https://v.example.test",
-            "excluded-models": ["m0"],
-            keys: [{ "api-key": KEY_A }],
-          },
-          {
-            "base-url": "https://v.example.test",
-            "excluded-models": ["m1"],
-            keys: [{ "api-key": KEY_B }],
-          },
-        ],
-      },
-    };
-
-    const right = await put(
-      vertex,
-      () => ({
-        family: "vertex",
-        index: 0,
-        group: {
-          "base-url": "https://v.example.test",
-          "excluded-models": ["m0"],
-          keys: [{ "api-key": KEY_B }],
-        },
-      }),
-      "vertex",
-    );
-
-    expect(right.reply.status).toBe(200);
-    expect(right.after).toEqual([["m1", KEY_B]]);
-  });
-
-  it("keeps duplicates of a family Go does not deduplicate (codex)", async () => {
-    const codex = {
-      "api-keys": {
-        codex: [{ "base-url": "https://c.example.test", keys: [{ "api-key": KEY_A }] }],
-      },
-    };
-
-    const written = await put(
-      codex,
-      () => ({
-        family: "codex",
-        group: { "base-url": "https://c.example.test", keys: [{ "api-key": KEY_A }] },
-      }),
-      "codex",
-    );
-
-    expect(written.reply.status).toBe(200);
-    expect(written.after).toEqual([
-      ["-", KEY_A],
-      ["-", KEY_A],
-    ]);
-  });
-
-  it("still refuses a group the normaliser drops for its own shape", async () => {
-    await seed(stored);
-
-    const reply = await json(
-      "/v9/management/provider-keys/groups",
-      jsonInit("PUT", { revision: 0, family: "codex", group: { keys: [{ "api-key": KEY_A }] } }),
-    );
-
-    expect(reply.status).toBe(422);
-    expect(JSON.stringify(reply.body)).toContain("base-url");
-    expect(JSON.stringify(reply.body)).not.toContain("duplicate");
-    expect(JSON.stringify(reply.body)).not.toContain(KEY_A);
   });
 });

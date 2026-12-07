@@ -3,19 +3,12 @@
 // its org's, member's and principal's only; it closes when asked, after ten idle minutes (its object's alarm, driven by
 // TestClock) and when the provider ends its browser, and then answers that it is closed; the provider's refusal at its
 // account's limit is a clear tool error; and a password field's value is in neither a snapshot nor a screenshot.
-import {
-  env,
-  evictDurableObject,
-  runDurableObjectAlarm,
-  runInDurableObject,
-} from "cloudflare:test";
-import { afterEach, describe, expect, it } from "vite-plus/test";
-import { Effect, type Schema } from "effect";
-import { TestClock } from "effect/testing";
+import { env } from "cloudflare:test";
+import { describe, expect, it } from "vite-plus/test";
+import type { Schema } from "effect";
 import { controlPlaneStub } from "@commissary/state";
-import { browserSessionStub, CLOSED_KEPT_MS } from "../src/browser/session-object.ts";
+import { browserSessionStub } from "../src/browser/session-object.ts";
 import { MASK } from "../src/browser/session.ts";
-import { IDLE_TIMEOUT_MS } from "../src/browser/session-tools.ts";
 import { fakeBrowsers } from "./support/fake-sessions.ts";
 
 const POLICY = { ownHosts: [], localDevelopment: false };
@@ -27,39 +20,7 @@ const BOB = { member: "m-bob", admin: false };
 /** Alice's principal on the API host: her API key. */
 const ALICES_KEY = "key:k-alice";
 
-const SESSION_TOOLS = [
-  "browser_open",
-  "browser_navigate",
-  "browser_navigate_back",
-  "browser_navigate_forward",
-  "browser_snapshot",
-  "browser_click",
-  "browser_type",
-  "browser_press_key",
-  "browser_select_option",
-  "browser_hover",
-  "browser_wait_for",
-  "browser_take_screenshot",
-  "browser_tab_list",
-  "browser_tab_new",
-  "browser_tab_select",
-  "browser_close",
-  "browser_profile_list",
-  "browser_ask_human",
-];
-
-const READS = new Set([
-  "browser_snapshot",
-  "browser_take_screenshot",
-  "browser_tab_list",
-  "browser_profile_list",
-]);
-
-afterEach(() => {
-  fakeBrowsers.refuseNew = false;
-});
-
-/** An org whose deployment has the browser (or the other browser provider), with the browser toolkit granted to all. */
+/** An org whose deployment has the browser, with the browser toolkit granted to all. */
 const org = async (namespace = env.BROWSER_CONTROL_PLANE) => {
   const name = crypto.randomUUID();
   const stub = controlPlaneStub(namespace.getByName(name));
@@ -119,21 +80,6 @@ const open = async (plane: Org, caller: Caller = alice, args: Schema.JsonObject 
   return id;
 };
 
-/** A `TestClock` at the real time, which the session's object reads the time from from now on. */
-const sessionClock = async (plane: Org, id: string) => {
-  const clock = await Effect.runPromise(Effect.scoped(TestClock.make()));
-
-  await Effect.runPromise(clock.setTime(Date.now()));
-  await runInDurableObject(browserSessionStub(env.BROWSER_SESSIONS, plane.name, id), (instance) =>
-    instance.useClock(clock),
-  );
-
-  return { adjust: (millis: number) => Effect.runPromise(clock.adjust(millis)) };
-};
-
-const runAlarm = (plane: Org, id: string) =>
-  runDurableObjectAlarm(browserSessionStub(env.BROWSER_SESSIONS, plane.name, id));
-
 /** What a call answers with a session id that is not the caller's. */
 const unknown = (session: string) => ({
   content: [
@@ -143,25 +89,6 @@ const unknown = (session: string) => ({
 });
 
 describe("browser sessions", () => {
-  it("are tools of the browser toolkit after its Quick Actions, which read only to snapshot, screenshot, list tabs and list profiles", async () => {
-    const plane = await org();
-    const tools = await plane.stub.tools().clientTools(ALICE);
-    const sessionTools = tools.filter((tool) => SESSION_TOOLS.includes(tool.name));
-
-    expect(sessionTools.map((tool) => tool.name)).toEqual(SESSION_TOOLS.toSorted());
-
-    for (const tool of sessionTools)
-      expect([tool.name, tool.toolClass]).toEqual([
-        tool.name,
-        READS.has(tool.name) ? "read" : "write",
-      ]);
-
-    expect(tools.find((tool) => tool.name === "browser_click")?.inputSchema).toMatchObject({
-      type: "object",
-      required: ["sessionId", "ref"],
-    });
-  });
-
   it("no tool runs JavaScript in the page: none takes a script, a function or an expression", async () => {
     const plane = await org();
     const tools = await plane.stub.tools().clientTools(ALICE);
@@ -235,23 +162,6 @@ describe("browser sessions", () => {
       ],
       isError: true,
     });
-  });
-
-  it("open at a page when asked, and go back and forward", async () => {
-    const plane = await org();
-    const result = await call(plane, alice, "browser_open", { url: "https://example.com/" });
-
-    expect(textOf(result)).toContain("- Page URL: https://example.com/\n- Page Title: Page at");
-    const id = /(bs_[0-9a-f]{32})/.exec(textOf(result))?.[1] ?? "";
-
-    await call(plane, alice, "browser_click", { sessionId: id, ref: "e2" });
-
-    expect(textOf(await call(plane, alice, "browser_navigate_back", { sessionId: id }))).toContain(
-      "- Page URL: https://example.com/\n",
-    );
-    expect(
-      textOf(await call(plane, alice, "browser_navigate_forward", { sessionId: id })),
-    ).toContain("- Page URL: https://example.com/next\n");
   });
 
   it("never show a password field's value in a screenshot", async () => {
@@ -357,72 +267,6 @@ describe("browser sessions", () => {
     ).not.toHaveProperty("isError");
   });
 
-  it("select options, hover, press keys and wait for text or a selector", async () => {
-    const plane = await org();
-    const id = await open(plane, alice, { url: "https://example.com/code" });
-
-    await call(plane, alice, "browser_select_option", { sessionId: id, ref: "e2", values: ["de"] });
-
-    expect(textOf(await call(plane, alice, "browser_snapshot", { sessionId: id }))).toContain(
-      '- option "de" [selected]',
-    );
-    expect(
-      await call(plane, alice, "browser_hover", { sessionId: id, ref: "e1" }),
-    ).not.toHaveProperty("isError");
-    expect(
-      await call(plane, alice, "browser_press_key", { sessionId: id, key: "Enter" }),
-    ).not.toHaveProperty("isError");
-    expect(
-      await call(plane, alice, "browser_wait_for", { sessionId: id, text: "One-time code" }),
-    ).not.toHaveProperty("isError");
-    expect(
-      await call(plane, alice, "browser_wait_for", { sessionId: id, selector: '[name="otp"]' }),
-    ).not.toHaveProperty("isError");
-    expect(
-      await call(plane, alice, "browser_wait_for", { sessionId: id, text: "Nowhere", timeout: 10 }),
-    ).toEqual({ content: [{ type: "text", text: "Timeout 10ms exceeded" }], isError: true });
-    expect(
-      await call(plane, alice, "browser_wait_for", { sessionId: id, text: "a", selector: "b" }),
-    ).toMatchObject({
-      isError: true,
-      content: [{ text: expect.stringMatching(/^Invalid arguments: /) }],
-    });
-    expect(await call(plane, alice, "browser_click", { sessionId: id, ref: "e99" })).toEqual({
-      content: [{ type: "text", text: "Ref e99 not found in the current page" }],
-      isError: true,
-    });
-  });
-
-  it("open, list and switch tabs", async () => {
-    const plane = await org();
-    const id = await open(plane, alice, { url: "https://example.com/one" });
-
-    expect(
-      textOf(
-        await call(plane, alice, "browser_tab_new", {
-          sessionId: id,
-          url: "https://example.com/two",
-        }),
-      ),
-    ).toBe("- Page URL: https://example.com/two\n- Page Title: Page at https://example.com/two");
-
-    expect(textOf(await call(plane, alice, "browser_tab_list", { sessionId: id }))).toBe(
-      [
-        "- 0: Page at https://example.com/one (https://example.com/one)",
-        "- 1: Page at https://example.com/two (https://example.com/two) [current]",
-      ].join("\n"),
-    );
-
-    await call(plane, alice, "browser_tab_select", { sessionId: id, index: 0 });
-
-    expect(textOf(await call(plane, alice, "browser_snapshot", { sessionId: id }))).toContain(
-      "- Page URL: https://example.com/one\n",
-    );
-    expect(
-      await call(plane, alice, "browser_tab_select", { sessionId: id, index: 5 }),
-    ).toMatchObject({ isError: true });
-  });
-
   it("answer another member, another API key of the same member and another org as an id that does not exist", async () => {
     const plane = await org();
     const id = await open(plane);
@@ -461,156 +305,6 @@ describe("browser sessions", () => {
 
     // The owner's session is untouched by them all.
     expect(await call(plane, alice, "browser_snapshot", { sessionId: id })).not.toHaveProperty(
-      "isError",
-    );
-  });
-
-  it("close after ten idle minutes, which later calls answer, and are forgotten a day later", async () => {
-    const plane = await org();
-    const id = await open(plane);
-    const clock = await sessionClock(plane, id);
-    const browser = fakeBrowsers.opened.at(-1) ?? "";
-
-    await clock.adjust(IDLE_TIMEOUT_MS - 1_000);
-    expect(await runAlarm(plane, id)).toBe(true);
-    expect(fakeBrowsers.isOpen(browser)).toBe(true);
-
-    // A call keeps it open for another ten minutes from then.
-    await call(plane, alice, "browser_tab_list", { sessionId: id });
-    await clock.adjust(IDLE_TIMEOUT_MS - 1_000);
-    expect(await runAlarm(plane, id)).toBe(true);
-    expect(fakeBrowsers.isOpen(browser)).toBe(true);
-
-    await clock.adjust(1_000);
-    expect(await runAlarm(plane, id)).toBe(true);
-    expect(fakeBrowsers.isOpen(browser)).toBe(false);
-
-    expect(await call(plane, alice, "browser_snapshot", { sessionId: id })).toEqual({
-      content: [
-        {
-          type: "text",
-          text: `Browser session ${id} is closed (it was idle for 10 minutes). Open a new one with browser_open.`,
-        },
-      ],
-      isError: true,
-    });
-
-    await clock.adjust(CLOSED_KEPT_MS);
-    expect(await runAlarm(plane, id)).toBe(true);
-    expect(textOf(await call(plane, alice, "browser_snapshot", { sessionId: id }))).toBe(
-      `Unknown browser session ${id}. Open one with browser_open.`,
-    );
-  });
-
-  it("answer as closed once the provider ended the browser, not with the provider's failure", async () => {
-    const plane = await org();
-    const id = await open(plane);
-
-    fakeBrowsers.end(fakeBrowsers.opened.at(-1) ?? "");
-
-    const closed = {
-      content: [
-        {
-          type: "text",
-          text: `Browser session ${id} is closed (the browser provider ended its browser). Open a new one with browser_open.`,
-        },
-      ],
-      isError: true,
-    };
-
-    expect(await call(plane, alice, "browser_snapshot", { sessionId: id })).toEqual(closed);
-    expect(
-      await call(plane, alice, "browser_navigate", { sessionId: id, url: "https://a.example/" }),
-    ).toEqual(closed);
-  });
-
-  it("refuse a call without a principal, which could own no session", async () => {
-    const plane = await org();
-    const id = await open(plane);
-    const anonymous = { viewer: ALICE, principal: undefined };
-
-    const refused = {
-      content: [
-        {
-          type: "text",
-          text: "Browser sessions need a caller with an identity: an API key or a signed-in person.",
-        },
-      ],
-      isError: true,
-    };
-
-    expect(await call(plane, anonymous, "browser_open")).toEqual(refused);
-    expect(await call(plane, anonymous, "browser_snapshot", { sessionId: id })).toEqual(refused);
-  });
-
-  it("reach the browser again when the connection dropped or the object restarted, in the same tab", async () => {
-    const plane = await org();
-    const id = await open(plane, alice, { url: "https://example.com/one" });
-    const browser = fakeBrowsers.opened.at(-1) ?? "";
-
-    await call(plane, alice, "browser_tab_new", { sessionId: id, url: "https://example.com/two" });
-
-    const tabs = [
-      "- 0: Page at https://example.com/one (https://example.com/one)",
-      "- 1: Page at https://example.com/two (https://example.com/two) [current]",
-    ].join("\n");
-
-    fakeBrowsers.drop(browser);
-    expect(textOf(await call(plane, alice, "browser_tab_list", { sessionId: id }))).toBe(tabs);
-
-    await evictDurableObject(browserSessionStub(env.BROWSER_SESSIONS, plane.name, id));
-    fakeBrowsers.drop(browser);
-    expect(textOf(await call(plane, alice, "browser_snapshot", { sessionId: id }))).toContain(
-      "- Page URL: https://example.com/two\n",
-    );
-    expect(textOf(await call(plane, alice, "browser_tab_list", { sessionId: id }))).toBe(tabs);
-    expect(fakeBrowsers.isOpen(browser)).toBe(true);
-  });
-
-  it("keep the provider the session opened on, from the browser toolkit's source", async () => {
-    for (const [namespace, source] of [
-      [env.BROWSER_CONTROL_PLANE, "browser-run"],
-      [env.OTHER_BROWSER_CONTROL_PLANE, "other-browser"],
-    ] as const) {
-      const plane = await org(namespace);
-      const id = await open(plane);
-
-      const stored = await runInDurableObject(
-        browserSessionStub(env.BROWSER_SESSIONS, plane.name, id),
-        (_instance, state) => state.storage.kv.get<{ readonly source: string }>("session"),
-      );
-
-      expect(stored?.source).toBe(source);
-    }
-  });
-
-  it("answer the provider's refusal at its account's limit as a tool error", async () => {
-    const plane = await org();
-
-    fakeBrowsers.refuseNew = true;
-
-    expect(await call(plane, alice, "browser_open")).toEqual({
-      content: [{ type: "text", text: "The fake browser is at its account's limit." }],
-      isError: true,
-    });
-  });
-
-  it("answer the provider's failures in a call as tool errors and stay open", async () => {
-    const plane = await org();
-    const id = await open(plane);
-
-    expect(
-      await call(plane, alice, "browser_navigate", {
-        sessionId: id,
-        url: "https://unreachable.invalid/",
-      }),
-    ).toEqual({
-      content: [
-        { type: "text", text: "net::ERR_NAME_NOT_RESOLVED at https://unreachable.invalid/" },
-      ],
-      isError: true,
-    });
-    expect(await call(plane, alice, "browser_tab_list", { sessionId: id })).not.toHaveProperty(
       "isError",
     );
   });

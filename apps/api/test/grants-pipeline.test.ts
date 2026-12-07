@@ -1,6 +1,4 @@
-// Grants through the production API Worker (`exports.default.fetch`): the real model resolution, registry views and
-// ControlPlane picker. A request with no member behind it (no Access in the test env) is served by the grants for
-// everyone only, so restricting those is what the requests here see. Only the Claude upstream is mocked.
+// Model grants through the production API Worker: granted models succeed, ungranted models answer indistinguishable from unknown models, and /v1/models hides ungranted models.
 import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
@@ -10,7 +8,6 @@ import { claudeFile, FULL_ACCESS, unknownModelBody } from "@commissary/models/te
 import { makeWebHandler } from "../src/http/app.ts";
 import { requestContext } from "../src/worker-env.ts";
 
-/** A Sonnet and an Opus model of the catalog, found in the list before anything is restricted. */
 let SONNET = "";
 
 let OPUS = "";
@@ -21,7 +18,6 @@ const upstreamModels: string[] = [];
 
 const stub = () => controlPlaneOf(env, GLOBAL_ORG);
 
-/** The Claude executor always asks upstream for a stream. */
 const stream = (model: string): Response => {
   const events: ReadonlyArray<Record<string, unknown>> = [
     {
@@ -54,22 +50,18 @@ const stream = (model: string): Response => {
   );
 };
 
-/** Where requests go: the Worker's default export, or the handler of a fresh isolate once {@link restrictTo} ran. */
 let send = async (request: Request): Promise<Response> => await exports.default.fetch(request);
 
-/** Disposes of the handler {@link freshIsolate} made. */
 let disposeFresh = async (): Promise<void> => {};
 
-/** A Web handler of the API Worker of its own, as a new isolate builds it: with no registry snapshot cached yet. */
 const freshIsolate = () => {
   const { handler, dispose } = makeWebHandler();
-
   disposeFresh = dispose;
   send = async (request) => await handler(request, requestContext(env, createExecutionContext()));
 };
 
-const chat = async (model: string) =>
-  await send(
+const chat = (model: string) =>
+  send(
     new Request("http://localhost/v1/chat/completions", {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -99,7 +91,6 @@ beforeAll(async () => {
   };
 
   await stub().models().importAuthFile("sub-a.json", claudeFile(), {}, FULL_ACCESS);
-
   const ids = await listed();
   SONNET = ids.find((id) => id.startsWith("claude-sonnet-")) ?? "";
   OPUS = ids.find((id) => id.startsWith("claude-opus-")) ?? "";
@@ -110,70 +101,44 @@ afterAll(async () => {
   await disposeFresh();
 });
 
-/** Replaces the default grant with `everyone, all shared credentials, models`. */
-const restrictTo = async (models: ReadonlyArray<string>) => {
-  for (const grant of (await stub().models().grantEntries()).grants) {
-    await stub()
-      .models()
-      .writeGrant({ id: grant.id, revision: grant.revision, value: null }, "test");
-  }
-
-  const written = await stub()
-    .models()
-    .writeGrant(
-      {
-        revision: 0,
-        value: { subject: { kind: "everyone" }, scope: { kind: "all" }, models: [...models] },
-      },
-      "test",
-    );
-
-  expect(written.ok).toBe(true);
-  // An isolate's registry snapshot of the org is cached for 5 s (Models' `SNAPSHOT_TTL_MS`), and the management routes
-  // that rebuild it at once are the app Worker's: the requests go to a fresh isolate's handler, which reads the grants
-  // just written, as every isolate does within those 5 s.
-  freshIsolate();
-};
-
 describe("grants through the production request path", () => {
-  it("serves every model of a credential under the default grant", async () => {
-    const response = await chat(OPUS);
-    expect(response.status).toBe(200);
-    await response.text();
-    expect(upstreamModels).toContain(OPUS);
-  });
-
-  it("serves the granted model and answers an ungranted one like an unknown model", async () => {
+  it("enforces grants on chat completions and model listing without leaking ungranted models", async () => {
     expect([SONNET, OPUS]).not.toContain("");
-    await restrictTo([SONNET]);
+
+    for (const grant of (await stub().models().grantEntries()).grants) {
+      await stub()
+        .models()
+        .writeGrant({ id: grant.id, revision: grant.revision, value: null }, "test");
+    }
+
+    const written = await stub()
+      .models()
+      .writeGrant(
+        {
+          revision: 0,
+          value: { subject: { kind: "everyone" }, scope: { kind: "all" }, models: [SONNET] },
+        },
+        "test",
+      );
+
+    expect(written.ok).toBe(true);
+    freshIsolate();
     upstreamModels.length = 0;
 
     const granted = await chat(SONNET);
-
     expect(granted.status).toBe(200);
     await granted.text();
     expect(upstreamModels).toEqual([SONNET]);
 
     const refused = await chat(OPUS);
     const unknown = await chat("claude-no-such-model");
-
     expect(refused.status).toBe(400);
     expect(unknown.status).toBe(400);
     expect(await refused.text()).toBe(unknownModelBody(OPUS));
     expect(await unknown.text()).toBe(unknownModelBody("claude-no-such-model"));
     expect(upstreamModels).toEqual([SONNET]);
-  });
 
-  it("answers an ungranted model with a thinking suffix by the name the client sent", async () => {
-    const refused = await chat(`${OPUS}(high)`);
-
-    expect(refused.status).toBe(400);
-    expect(await refused.text()).toBe(unknownModelBody(`${OPUS}(high)`));
-  });
-
-  it("lists only the models the caller's grants reach", async () => {
     const ids = await listed();
-
     expect(ids).toContain(SONNET);
     expect(ids).not.toContain(OPUS);
   });

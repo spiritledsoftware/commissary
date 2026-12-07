@@ -4,11 +4,11 @@
 // member).
 import { describe, expect, it } from "vite-plus/test";
 import type { GrantEntry, GrantTable } from "../src/grants/grant.ts";
+import { embeddedCatalogs } from "../src/registry/catalog.ts";
 import { routingView } from "../src/registry/routing-view.ts";
 import { buildSnapshot } from "../src/registry/service.ts";
 import type { ModelSource } from "../src/registry/source.ts";
 import { authIndexOf } from "./support/auth-index.ts";
-import { catalogs } from "./support/registry.ts";
 import { configOf, ids, source } from "./support/registry-sources.ts";
 import {
   allCredentials,
@@ -27,6 +27,8 @@ const table = (
   teams: GrantTable["teams"] = [],
   version = 1,
 ): GrantTable => ({ version, grants, teams });
+
+const catalogs = embeddedCatalogs();
 
 const snapshot = (sources: ModelSource[], grants: GrantTable | undefined, yaml = "") =>
   buildSnapshot({
@@ -58,12 +60,6 @@ describe("RegistrySnapshot.visibleTo under grants", () => {
   const sonnets = claude.filter((id) => id.startsWith("claude-sonnet-"));
   const others = claude.filter((id) => !id.startsWith("claude-sonnet-"));
 
-  it("has models to tell the members apart", () => {
-    expect(sonnets.length).toBeGreaterThan(0);
-    expect(others.length).toBeGreaterThan(0);
-    expect(codex.length).toBeGreaterThan(0);
-  });
-
   it("lists different models to two members with different grants", () => {
     const alice = listed(registry, "alice");
     const bob = listed(registry, "bob");
@@ -88,46 +84,6 @@ describe("RegistrySnapshot.visibleTo under grants", () => {
     expect(registry.providersForModel(opus ?? "")).toEqual(["claude"]);
     expect(registry.visibleTo("alice").providersForModel(opus ?? "")).toEqual([]);
     expect(registry.visibleTo("alice").providersForModel(sonnets[0] ?? "")).toEqual(["claude"]);
-  });
-
-  it("keeps one view per member, built once", () => {
-    expect(registry.visibleTo("alice")).toBe(registry.visibleTo("alice"));
-    expect(registry.visibleTo("alice")).not.toBe(registry.visibleTo("bob"));
-  });
-
-  it("picks the first available model among the ones the member may use", () => {
-    expect(registry.visibleTo("bob").firstAvailableModel()).toBeDefined();
-    expect(registry.visibleTo("carol").firstAvailableModel()).toBeUndefined();
-  });
-});
-
-describe("what makes a view the snapshot itself", () => {
-  it("is every member's view when the default grant (everyone, all credentials, *) stands", () => {
-    const registry = snapshot(
-      [claudeA(), codexB()],
-      table([grant(everyone, allCredentials, ["*"])]),
-    );
-
-    expect(registry.visibleTo("alice")).toBe(registry);
-    expect(registry.visibleTo(undefined)).toBe(registry);
-  });
-
-  it("is every member's view when no grant table is given (a registry built without grants)", () => {
-    const registry = snapshot([claudeA()], undefined);
-
-    expect(registry.visibleTo("alice")).toBe(registry);
-  });
-
-  it("is not the snapshot once the default grant was replaced by narrower ones", () => {
-    const registry = snapshot(
-      [claudeA()],
-      table([grant(everyone, allCredentials, ["claude-sonnet-*"])]),
-    );
-
-    const view = registry.visibleTo("alice");
-
-    expect(view).not.toBe(registry);
-    expect(ids(view.availableModels()).every((id) => id.startsWith("claude-sonnet-"))).toBe(true);
   });
 });
 

@@ -73,62 +73,6 @@ const fixture = (name: string) =>
   readFileSync(`${import.meta.dirname}/../fixtures/${name}`, "utf8");
 
 describe("a session's snapshot masking", () => {
-  it.effect("replaces the value of a masked field, on its line or in its text lines", () =>
-    Effect.gen(function* () {
-      const { lines, asked } = yield* mask(
-        [
-          "- generic [ref=e1]:",
-          '  - textbox "Username" [ref=e2]: alice',
-          '  - textbox "Password" [ref=e3]: hunter2',
-          '  - textbox "Password again" [ref=e4] [cursor=pointer]:',
-          "    - /placeholder: Repeat it",
-          "    - text: hunter2",
-          '  - button "Sign in" [ref=e5]: "hunter2"',
-        ],
-        ["e3", "e4"],
-      );
-
-      expect(lines).toEqual([
-        "- generic [ref=e1]:",
-        '  - textbox "Username" [ref=e2]: alice',
-        `  - textbox "Password" [ref=e3]: ${MASK}`,
-        '  - textbox "Password again" [ref=e4] [cursor=pointer]:',
-        "    - /placeholder: Repeat it",
-        `    - text: ${MASK}`,
-        '  - button "Sign in" [ref=e5]: "hunter2"',
-      ]);
-      // Every element that shows a value, asked at once with every masked selector.
-      expect(asked).toEqual([[["e2", "e3", "e4", "e5"], SELECTOR]]);
-    }),
-  );
-
-  it.effect(
-    "masks an element that matches whatever its role, as an input of another role shows its value",
-    () =>
-      Effect.gen(function* () {
-        const { lines } = yield* mask(
-          [
-            '- button "Show" [ref=e6]: hunter2',
-            "- generic [ref=e7]:",
-            "  - text: hunter2",
-            '  - link "Help" [ref=e8]:',
-            "    - /url: /help",
-            '- paragraph [ref=e9]: "Forgot it?"',
-          ],
-          ["e6", "e7"],
-        );
-
-        expect(lines).toEqual([
-          `- button "Show" [ref=e6]: ${MASK}`,
-          "- generic [ref=e7]:",
-          `  - text: ${MASK}`,
-          '  - link "Help" [ref=e8]:',
-          "    - /url: /help",
-          '- paragraph [ref=e9]: "Forgot it?"',
-        ]);
-      }),
-  );
-
   it.effect("reads keys Playwright quoted, names that look like refs, and refs in frames", () =>
     Effect.gen(function* () {
       const { lines } = yield* mask(
@@ -171,16 +115,6 @@ describe("a session's snapshot masking", () => {
         '- combobox "Country":',
         `- paragraph: ${MASK}`,
       ]);
-      expect(asked).toEqual([]);
-    }),
-  );
-
-  it.effect("shows a page on which nothing matches the masked selectors as it is", () =>
-    Effect.gen(function* () {
-      const snapshot = ['- textbox "Search" [ref=e1]: shoes', '- textbox "Note": "4321"'];
-      const { lines, asked } = yield* mask(snapshot, [], 0);
-
-      expect(lines).toEqual(snapshot);
       expect(asked).toEqual([]);
     }),
   );

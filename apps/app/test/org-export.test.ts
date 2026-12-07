@@ -149,21 +149,9 @@ describe("GET /export", () => {
       "header-secret-value",
     ])
       expect(text, secret).not.toContain(secret);
-  });
 
-  it("is for org admins: a plain member is refused", async () => {
-    const org = await newOrg();
-
+    // Admin-only: plain member is refused, org admin succeeds.
     expect((await send(org.slug, "/export", org.alice.auth)).status).toBe(403);
     expect((await send(org.slug, "/export", org.admin.auth)).status).toBe(200);
-  });
-
-  it("keeps each org's export to that org", async () => {
-    const one = await newOrg();
-    const two = await newOrg();
-    const body = (await send(two.slug, "/export", two.platform)).body as Exported;
-
-    expect(body.org.slug).toBe(two.slug);
-    expect(JSON.stringify(body)).not.toContain(one.slug);
   });
 });

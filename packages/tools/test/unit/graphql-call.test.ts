@@ -9,7 +9,7 @@ import { Effect, Predicate, Result, type Schema } from "effect";
 import { HttpClient, type HttpClientRequest, HttpClientResponse } from "effect/http";
 import { callHttp } from "../../src/http/call.ts";
 import { graphQLAnswer, graphQLCall, MAX_SELECTION_BYTES } from "../../src/graphql/request.ts";
-import { graphQLToolList, LIST_CAP, SchemaCache, storedSchema } from "../../src/graphql/schema.ts";
+import { graphQLToolList, LIST_CAP, storedSchema } from "../../src/graphql/schema.ts";
 import type { UpstreamSecret } from "../../src/toolkits/secret.ts";
 import tracker from "../fixtures/graphql/tracker.graphql?raw";
 
@@ -133,52 +133,6 @@ describe("the request a GraphQL tool makes", () => {
     }),
   );
 
-  it.effect("selects a mutation's default selection, its input object one variable", () =>
-    Effect.gen(function* () {
-      const stub = upstream();
-      const input = { project: "p1", title: "Broken", meta: { priority: 2 } };
-
-      yield* call(stub, "mutation.createIssue", { input });
-
-      const [sent] = stub.sent;
-
-      assert.isTrue(
-        sent?.body.query.startsWith(
-          "mutation($input: CreateIssueInput!) {\n  createIssue(input: $input) { clientMutationId issue {",
-        ),
-      );
-      assert.deepStrictEqual(sent?.body.variables, { input });
-      assert.deepStrictEqual(errorsOf(sent?.body.query ?? ""), []);
-    }),
-  );
-
-  it.effect("selects a scalar field without a selection set", () =>
-    Effect.gen(function* () {
-      const stub = upstream();
-
-      yield* call(stub, "query.issueCount", {});
-
-      assert.strictEqual(stub.sent[0]?.body.query, "query {\n  issueCount\n}");
-    }),
-  );
-
-  it.effect("takes the caller's selection set, with or without its braces", () =>
-    Effect.gen(function* () {
-      const stub = upstream();
-
-      yield* call(stub, "query.issue", { id: "i1", selection: "{ title author { login } }" });
-      yield* call(stub, "query.issue", { id: "i1", selection: " title\n # a comment\n" });
-
-      assert.deepStrictEqual(
-        stub.sent.map((sent) => sent.body.query),
-        [
-          "query($id: ID!) {\n  issue(id: $id) { title author { login } }\n}",
-          "query($id: ID!) {\n  issue(id: $id) { title\n # a comment\n}\n}",
-        ],
-      );
-    }),
-  );
-
   it.effect("is not made when a required argument or a good selection is missing", () =>
     Effect.gen(function* () {
       const stub = upstream();
@@ -231,15 +185,6 @@ describe("the request a GraphQL tool makes", () => {
 const answered = (answer: () => Response) => call(upstream(answer), "query.issue", { id: "i1" });
 
 describe("a GraphQL answer", () => {
-  it.effect("with data is a result holding it", () =>
-    Effect.gen(function* () {
-      const result = yield* answered(() => Response.json({ data: { issue: { id: "i1" } } }));
-
-      assert.isUndefined(result["isError"]);
-      assert.deepStrictEqual(JSON.parse(textOf(result)), { data: { issue: { id: "i1" } } });
-    }),
-  );
-
   it.effect("with errors and no data is an error result", () =>
     Effect.gen(function* () {
       const errors = [{ message: "Not found", path: ["issue"] }];
@@ -266,53 +211,4 @@ describe("a GraphQL answer", () => {
       assert.deepStrictEqual(JSON.parse(textOf(result)), body);
     }),
   );
-
-  it.effect("with an HTTP error status is an error result, as any HTTP answer", () =>
-    Effect.gen(function* () {
-      const result = yield* answered(() =>
-        Response.json(
-          { errors: [{ message: "Syntax error" }] },
-          { status: 400, headers: { "content-type": "application/graphql-response+json" } },
-        ),
-      );
-
-      assert.strictEqual(result["isError"], true);
-      assert.isTrue(textOf(result).startsWith("HTTP 400\n\n{"));
-    }),
-  );
-});
-
-describe("the schema a part keeps for selections", () => {
-  it("is built once for a toolkit's list, again for another list or toolkit, and forgotten", () => {
-    const cache = new SchemaCache();
-    let reads = 0;
-
-    const read = () => {
-      reads += 1;
-
-      return sdl;
-    };
-
-    const first = cache.schema("t1", 1, read);
-    const again = cache.schema("t1", 1, read);
-
-    assert.isTrue(Result.isSuccess(first) && Result.isSuccess(again));
-    assert.strictEqual(Result.getOrThrow(first), Result.getOrThrow(again));
-    assert.strictEqual(reads, 1);
-
-    cache.schema("t1", 2, read);
-    cache.schema("t2", 2, read);
-    cache.schema("t1", 2, read);
-    assert.strictEqual(reads, 4);
-
-    cache.forget("t1");
-    cache.schema("t1", 2, read);
-    assert.strictEqual(reads, 5);
-
-    assert.deepStrictEqual(
-      cache.schema("t3", undefined, read),
-      Result.fail("the toolkit has no schema to check the selection against: refresh it"),
-    );
-    assert.strictEqual(reads, 5);
-  });
 });

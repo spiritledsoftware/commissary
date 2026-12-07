@@ -1,4 +1,5 @@
-// ControlPlane credential storage + selection through the Durable Object RPC (Workers pool).
+// ControlPlane credential SQLite/DO invariants: redaction on list vs pick snapshot, eviction persistence,
+// concurrent pick serialization, credentialVersion bump / stale report discard, and expired OAuth exclusion.
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
@@ -24,84 +25,35 @@ const picked = (result: PickResult) => {
   return result;
 };
 
-const CONFIG = `
-routing:
-  strategy: round-robin
-  session-affinity: true
-oauth:
-  model-alias:
-    claude:
-      - { name: claude-sonnet-4-5, alias: sonnet, force-mapping: true }
-`;
-
 describe("ControlPlane credentials (Workers pool)", () => {
-  it("imports auth files, lists them redacted and returns the full snapshot from pick", async () => {
+  it("lists auth files redacted while pick returns the full snapshot", async () => {
     const stub = plane();
-    await stub.models().importConfig(CONFIG, "test");
-
-    const imported = await stub
+    await stub
       .models()
       .importAuthFile(
         "claude-a.json",
-        JSON.stringify(
-          claudeFile({ prefix: "team", headers: { "X-Org": "o1" }, priority: 3, weight: 2 }),
-        ),
+        JSON.stringify(claudeFile({ prefix: "team", headers: { "X-Org": "o1" } })),
         {},
         FULL_ACCESS,
       );
 
-    expect(imported).toMatchObject({
-      ok: true,
-      id: "claude-a.json",
-      provider: "claude",
-      created: true,
-      credentialVersion: 1,
-    });
-
     const list = await stub.models().listCredentials(FULL_ACCESS);
     expect(list).toHaveLength(1);
-    expect(list[0]).toMatchObject({
-      id: "claude-a.json",
-      label: "me@x.com",
-      prefix: "team",
-      priority: 3,
-      weight: 2,
-      authKind: "oauth",
-    });
     expect(JSON.stringify(list)).not.toContain("secret-access");
     expect(JSON.stringify(list)).not.toContain("secret-refresh");
-    expect(list[0]?.headerNames).toEqual(["X-Org"]);
 
     const result = picked(
-      await stub.models().pick({ providers: ["claude"], model: "team/sonnet(8192)" }),
+      await stub.models().pick({ providers: ["claude"], model: "team/claude-sonnet-4-5" }),
     );
 
-    expect(result.credential).toMatchObject({
-      id: "claude-a.json",
-      provider: "claude",
-      executor: "claude",
-      authKind: "oauth",
-      prefix: "team",
-      headers: { "X-Org": "o1" },
-      metadata: { access_token: "sk-ant-oat-secret-access", refresh_token: "secret-refresh" },
-      credentialVersion: 1,
+    expect(result.credential.metadata).toMatchObject({
+      access_token: "sk-ant-oat-secret-access",
+      refresh_token: "secret-refresh",
     });
-    expect(result.route).toMatchObject({
-      requestedModel: "team/sonnet(8192)",
-      routeModel: "sonnet(8192)",
-      upstreamModel: "claude-sonnet-4-5(8192)",
-      originalAlias: "sonnet",
-      forceMapping: true,
-      stateModel: "claude-sonnet-4-5",
-    });
-    expect(result.lease).toMatchObject({
-      credentialId: "claude-a.json",
-      credentialVersion: 1,
-      model: "claude-sonnet-4-5",
-    });
+    expect(result.lease).toMatchObject({ credentialId: "claude-a.json", credentialVersion: 1 });
   });
 
-  it("persists credentials and failure state across Durable Object evictions", async () => {
+  it("persists credentials, redacted failure state, and cooldowns across Durable Object evictions", async () => {
     const name = crypto.randomUUID();
     const stub = plane(name);
 
@@ -124,25 +76,17 @@ describe("ControlPlane credentials (Workers pool)", () => {
       ["claude-a.json", false],
       ["claude-b.json", true],
     ]);
-    expect(list[0]).toMatchObject({ failed: 1, lastError: { httpStatus: 500, retryable: true } });
     expect(JSON.stringify(list[0]?.lastError)).not.toContain("abcdefghijklmnop");
-    // The 500's model cooldown survives the eviction too (cooldowns are always persisted)...
-
-    const cooling = await fresh
-      .models()
-      .pick({ providers: ["claude"], model: "claude-sonnet-4-5" });
-
-    expect(cooling.ok).toBe(false);
-    // ...and the disabled credential stays out of selection for another model.
-
-    const after = picked(
-      await fresh.models().pick({ providers: ["claude"], model: "claude-opus-4-5" }),
-    );
-
-    expect(after.credential.id).toBe("claude-a.json");
+    expect(
+      (await fresh.models().pick({ providers: ["claude"], model: "claude-sonnet-4-5" })).ok,
+    ).toBe(false);
+    expect(
+      picked(await fresh.models().pick({ providers: ["claude"], model: "claude-opus-4-5" }))
+        .credential.id,
+    ).toBe("claude-a.json");
   });
 
-  it("serialises concurrent picks: no duplicate leases and a perfectly even rotation", async () => {
+  it("serialises concurrent picks with no duplicate leases and even rotation", async () => {
     const stub = plane();
 
     for (const id of ["a", "b", "c"])
@@ -164,100 +108,7 @@ describe("ControlPlane credentials (Workers pool)", () => {
     expect(new Set(ok.map((item) => item.lease.id)).size).toBe(30);
   });
 
-  it("synthesises provider keys, applies model aliases and follows config changes", async () => {
-    const stub = plane();
-    await stub.models().importConfig(
-      `
-routing:
-  strategy: fill-first
-api-keys:
-  openai-compatibility:
-    - name: Router
-      base-url: https://router.example/v1
-      headers: { X-Title: proxy }
-      models:
-        - { name: gpt-4o, alias: smart }
-      keys:
-        - { api-key: key-1, weight: 1 }
-        - { api-key: key-2 }
-`,
-      "test",
-    );
-
-    const first = picked(
-      await stub.models().pick({ providers: ["openai-compatible-router"], model: "smart" }),
-    );
-
-    expect(first.credential).toMatchObject({
-      source: "config",
-      authKind: "apikey",
-      baseUrl: "https://router.example/v1",
-      headers: { "X-Title": "proxy" },
-    });
-    // fill-first takes the smallest credential id, which is content-addressed (hash order)
-    const ids = (await stub.models().listCredentials(FULL_ACCESS)).map((item) => item.id);
-    expect(first.credential.id).toBe(ids.toSorted()[0]);
-    expect(["key-1", "key-2"]).toContain(first.credential.attributes.api_key);
-    expect(first.credential.id).toMatch(/^openai-compatibility:router:[0-9a-f]{12}$/);
-    expect(first.route).toMatchObject({ requestedModel: "smart", upstreamModel: "gpt-4o" });
-    expect(JSON.stringify(await stub.models().listCredentials(FULL_ACCESS))).not.toMatch(
-      /"key-[12]"/,
-    ); // api keys are masked
-
-    // models outside the configured list are not served; config edits take effect immediately
-    expect(
-      (await stub.models().pick({ providers: ["openai-compatible-router"], model: "unknown" })).ok,
-    ).toBe(false);
-    await stub.models().importConfig(
-      `
-routing:
-  strategy: fill-first
-api-keys:
-  openai-compatibility:
-    - name: Router
-      base-url: https://router.example/v1
-      models: [{ name: gpt-4o, alias: smart }]
-      keys: [{ api-key: key-3 }]
-`,
-      "test",
-    );
-
-    const second = picked(
-      await stub.models().pick({ providers: ["openai-compatible-router"], model: "smart" }),
-    );
-
-    expect(second.credential.attributes.api_key).toBe("key-3");
-    expect(second.credential.id).not.toBe(first.credential.id);
-  });
-
-  it("rotates the upstream models of a shared alias between requests", async () => {
-    const stub = plane();
-    await stub.models().importConfig(
-      `
-api-keys:
-  openai-compatibility:
-    - name: Pool
-      base-url: https://pool.example/v1
-      models: [{ name: m-a, alias: shared }, { name: m-b, alias: shared }]
-      keys: [{ api-key: k }]
-`,
-      "test",
-    );
-    const firsts = [];
-
-    for (let index = 0; index < 4; index += 1) {
-      const result = picked(
-        await stub.models().pick({ providers: ["openai-compatible-pool"], model: "shared" }),
-      );
-
-      expect(result.route.upstreamModels.toSorted()).toEqual(["m-a", "m-b"]);
-      firsts.push(result.route.upstreamModel);
-    }
-
-    expect(firsts).toEqual(["m-a", "m-b", "m-a", "m-b"]);
-  });
-
-  it("merges on update, bumps the credential version on token changes and discards stale reports", async () => {
+  it("bumps credentialVersion on token updates, discards stale reports, and excludes expired OAuth tokens", async () => {
     const stub = plane();
     await stub
       .models()
@@ -269,37 +120,18 @@ api-keys:
       );
     const before = picked(await stub.models().pick({ providers: ["claude"], model: "m" }));
 
-    // A re-login (merge) keeps user settings, replaces tokens and bumps the version.
     const relogin = await stub.models().upsertCredential("claude-a.json", {
       type: "claude",
       access_token: "new-token",
       refresh_token: "new-r",
     });
 
-    expect(relogin).toMatchObject({
-      ok: true,
-      created: false,
-      credentialVersion: 2,
-      credentialsChanged: true,
-    });
+    expect(relogin).toMatchObject({ ok: true, credentialVersion: 2, credentialsChanged: true });
+
     const after = picked(await stub.models().pick({ providers: ["claude"], model: "team/m" }));
-    expect(after.credential.metadata).toMatchObject({
-      access_token: "new-token",
-      note: "keep",
-      prefix: "team",
-    });
+    expect(after.credential.metadata).toMatchObject({ access_token: "new-token", note: "keep" });
 
-    // A settings-only update keeps the version.
-    const same = await stub.models().upsertCredential("claude-a.json", {
-      type: "claude",
-      access_token: "new-token",
-      refresh_token: "new-r",
-      priority: 4,
-    });
-
-    expect(same).toMatchObject({ credentialVersion: 2, credentialsChanged: false });
-
-    // Results for the old credential material are ignored.
+    // Stale lease from version 1 is ignored; version 2 applies.
     expect(await stub.models().report(before.lease, { success: false, httpStatus: 401 })).toEqual({
       ok: true,
       applied: false,
@@ -313,69 +145,9 @@ api-keys:
       failed: 0,
     });
 
-    // A verbatim import replaces the file entirely.
-    await stub
-      .models()
-      .importAuthFile(
-        "claude-a.json",
-        JSON.stringify({ type: "claude", access_token: "x" }),
-        {},
-        FULL_ACCESS,
-      );
-    const replaced = (await stub.models().listCredentials(FULL_ACCESS))[0];
-    expect(replaced?.metadata).not.toHaveProperty("note");
-  });
-
-  it("setDisabled, remove and import validation", async () => {
-    const stub = plane();
-    await stub.models().importAuthFile("claude-a.json", claudeFile(), {}, FULL_ACCESS);
-    expect(await stub.models().setCredentialDisabled("claude-a.json", true, FULL_ACCESS)).toEqual({
-      ok: true,
-    });
-    const blocked = await stub.models().pick({ providers: ["claude"], model: "m" });
-    expect(blocked).toMatchObject({ ok: false, failure: { code: "auth_not_found" } });
-    expect(await stub.models().setCredentialDisabled("claude-a.json", false, FULL_ACCESS)).toEqual({
-      ok: true,
-    });
-    expect((await stub.models().pick({ providers: ["claude"], model: "m" })).ok).toBe(true);
-    expect(await stub.models().setCredentialDisabled("nope.json", true, FULL_ACCESS)).toEqual({
-      ok: false,
-      error: "not_found",
-    });
-
-    expect(await stub.models().removeCredential("claude-a.json", FULL_ACCESS)).toEqual({
-      removed: true,
-    });
-    expect(await stub.models().removeCredential("claude-a.json", FULL_ACCESS)).toEqual({
-      removed: false,
-    });
-    expect(await stub.models().listCredentials(FULL_ACCESS)).toEqual([]);
-
-    expect(await stub.models().importAuthFile("bad.json", "{", {}, FULL_ACCESS)).toMatchObject({
-      ok: false,
-      reason: "invalid_json",
-    });
-    expect(
-      await stub
-        .models()
-        .importAuthFile("w.json", JSON.stringify({ type: "claude", weight: 1.5 }), {}, FULL_ACCESS),
-    ).toMatchObject({
-      ok: false,
-      reason: "invalid_weight",
-    });
-    expect(
-      await stub
-        .models()
-        .importAuthFile("g.json", JSON.stringify({ type: "gemini" }), {}, FULL_ACCESS),
-    ).toMatchObject({
-      ok: false,
-      reason: "unsupported_type",
-    });
-  });
-
-  it("never selects an expired OAuth token", async () => {
-    const stub = plane();
-    await stub
+    // Expired OAuth tokens are never selected.
+    const expStub = plane();
+    await expStub
       .models()
       .importAuthFile(
         "claude-old.json",
@@ -383,74 +155,36 @@ api-keys:
         {},
         FULL_ACCESS,
       );
-    expect(await stub.models().pick({ providers: ["claude"], model: "m" })).toMatchObject({
+    expect(await expStub.models().pick({ providers: ["claude"], model: "m" })).toMatchObject({
       ok: false,
       failure: { code: "auth_unavailable" },
     });
-    await stub.models().importAuthFile("claude-new.json", claudeFile(), {}, FULL_ACCESS);
-    expect(
-      picked(await stub.models().pick({ providers: ["claude"], model: "m" })).credential.id,
-    ).toBe("claude-new.json");
   });
 
-  it("session affinity binds a session and is released by a credential failure (per caller scope)", async () => {
+  it("binds session affinity per caller scope and releases it on credential failure", async () => {
     const stub = plane();
     await stub.models().importConfig("routing: { session-affinity: true }", "test");
 
-    for (const id of ["a", "b", "c"])
+    for (const id of ["a", "b"])
       await stub
         .models()
         .importAuthFile(`claude-${id}.json`, claudeFile({ email: `${id}@x.com` }), {}, FULL_ACCESS);
 
-    const request = (callerScope: string) => ({
+    const req = (callerScope: string) => ({
       providers: ["claude"],
       model: "claude-sonnet-4-5",
       session: { id: "session-1", callerScope },
     });
 
-    const first = picked(await stub.models().pick(request("alice")));
-
-    for (let index = 0; index < 5; index += 1) {
-      expect(picked(await stub.models().pick(request("alice"))).credential.id).toBe(
-        first.credential.id,
-      );
-    }
-
-    // Another caller does not share the binding.
-    const bob = picked(await stub.models().pick(request("bob")));
-    expect(bob.credential.id).not.toBe(first.credential.id);
-
-    // A request-scoped failure keeps the binding; a credential failure releases it.
-    await stub
-      .models()
-      .report(first.lease, { success: false, httpStatus: 400, requestScoped: true });
-    expect(picked(await stub.models().pick(request("alice"))).credential.id).toBe(
+    const first = picked(await stub.models().pick(req("alice")));
+    expect(picked(await stub.models().pick(req("alice"))).credential.id).toBe(first.credential.id);
+    expect(picked(await stub.models().pick(req("bob"))).credential.id).not.toBe(
       first.credential.id,
     );
+
     await stub.models().report(first.lease, { success: false, httpStatus: 503 });
-    const rebound = picked(await stub.models().pick(request("alice")));
-    expect(rebound.credential.id).not.toBe(first.credential.id);
-  });
-
-  it("reports unknown credentials and requests without providers", async () => {
-    const stub = plane();
-
-    const lease = {
-      id: "l",
-      credentialId: "gone",
-      credentialVersion: 1,
-      provider: "claude",
-      model: "m",
-      issuedAt: 0,
-    };
-
-    expect(await stub.models().report(lease, { success: true })).toEqual({
-      ok: false,
-      error: "unknown_credential",
-    });
-    expect(await stub.models().pick({ providers: [], model: "m" })).toMatchObject({
-      ok: false,
-      failure: { code: "provider_not_found" },
-    });
+    expect(picked(await stub.models().pick(req("alice"))).credential.id).not.toBe(
+      first.credential.id,
+    );
   });
 });

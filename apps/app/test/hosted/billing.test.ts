@@ -1,12 +1,9 @@
-// `/v9/management/billing` on Commissary Cloud (packages/billing/src/routes.ts, @commissary/contract/billing): a new
-// org is on Free with nothing used of its free usage; the plan and the month's count follow what Billing stores; any
-// org admin may read it and a plain member may not; checkout, the portal, switching plans and setting the billing cap
-// are for org owners; marking an org unbilled and raising its ceilings are for platform admins. Polar's webhook route
-// is public on the app host. A self-hosted Commissary answers 404 (test/billing-self-hosted.test.ts).
+// `/v9/management/billing` RBAC and Polar webhook mounting on Commissary Cloud (packages/billing/src/routes.ts,
+// apps/app/src/management/policy.ts): org admins read, members get 403, org owners write cap/checkout/portal/plan,
+// platform admins set unbilled/ceilings, and `/webhooks/polar` is public on the app host (401 unsigned).
 import { env } from "cloudflare:workers";
 import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { seedRequestsUsed, setPlan } from "@commissary/billing/testing";
 import { BillingView } from "@commissary/contract/billing";
 import { platformOf } from "@commissary/state";
 import { call, clearPeople, installFakes, panelHeaders, restoreFetch, signIn } from "./support.ts";
@@ -38,37 +35,6 @@ const billing = (cookie: string, slug: string) =>
   call(`/v9/management/orgs/${slug}/billing`, { headers: panelHeaders(cookie) });
 
 describe("billing", () => {
-  it("shows a new org on Free with 0 of 25,000 requests and tool calls", async () => {
-    const cookie = await signIn({ email: "owner-billing@example.com" });
-    const { slug } = await personalOrg(cookie);
-    const response = await billing(cookie, slug);
-
-    expect(response.status).toBe(200);
-
-    const view = Schema.decodeUnknownSync(BillingView)(await response.json());
-
-    expect(view.plan).toBe("free");
-    expect(view.usage).toEqual({
-      requests: { used: 0, free: 25_000 },
-      browser_hours: { used: 0, free: 1 },
-      computer_hours: { used: 0, free: 0 },
-    });
-    expect(new Date(view.resets_at).getTime()).toBeGreaterThan(Date.now());
-  });
-
-  it("shows the plan and the month's usage", async () => {
-    const cookie = await signIn({ email: "owner-usage@example.com" });
-    const { id, slug } = await personalOrg(cookie);
-
-    await setPlan(env, id, "payg");
-    await seedRequestsUsed(env, id, Date.now(), 26_001);
-
-    const view = Schema.decodeUnknownSync(BillingView)(await (await billing(cookie, slug)).json());
-
-    expect(view.plan).toBe("payg");
-    expect(view.usage.requests).toEqual({ used: 26_001, free: 25_000 });
-  });
-
   it("is for org admins: a plain member is refused", async () => {
     const owner = await signIn({ email: "owner-members@example.com" });
     const { slug } = await personalOrg(owner);

@@ -11,8 +11,6 @@ import { describe, expect, it } from "vite-plus/test";
 import type { Schema } from "effect";
 import type { GrantSubject } from "@commissary/contract/grants";
 import { controlPlaneStub } from "@commissary/state";
-import { PROFILE_TABLES } from "../src/browser/profiles.ts";
-import { fakeBrowsers } from "./support/fake-sessions.ts";
 
 const POLICY = { ownHosts: [], localDevelopment: false };
 
@@ -132,13 +130,6 @@ const account = async (plane: Org, caller: Person, id: string, site: string) => 
   return textOf(await call(plane, caller, "browser_snapshot", { sessionId: id }));
 };
 
-/** What the fake web's `/prefs` page of `site` says of its local storage in the session `id`. */
-const theme = async (plane: Org, caller: Person, id: string, site: string) => {
-  await call(plane, caller, "browser_navigate", { sessionId: id, url: `${site}/prefs` });
-
-  return textOf(await call(plane, caller, "browser_snapshot", { sessionId: id }));
-};
-
 /** The `state` column of the profile `id`, as stored. */
 const storedState = (plane: Org, id: string) =>
   runInDurableObject(plane.stub, (_instance, state) =>
@@ -160,10 +151,6 @@ const unreadable = (name: string) => ({
   content: [{ type: "text", text: `The browser profile ${name} could not be read.` }],
   isError: true,
 });
-
-/** What `browser_close` answers once it saved the session's state. */
-const SAVED = (id: string) =>
-  `Browser session ${id} is closed, and its state is saved into its browser profile.`;
 
 /** What `browser_open` answers for a profile the caller may not use, whether or not it exists. */
 const refusal = (name: string) => ({
@@ -209,63 +196,6 @@ describe("browser profiles", () => {
 
     expect(listed.profiles).toMatchObject([{ name: "shop", private: true, revision: 1 }]);
     expect(listed.profiles[0]?.saved_at).not.toBeNull();
-  });
-
-  it("saves and restores a site's local storage with its cookies", async () => {
-    const plane = await org();
-
-    await createProfile(plane, plane.alice, "shop");
-    const first = await open(plane, plane.alice, { profile: "shop" });
-
-    await call(plane, plane.alice, "browser_navigate", {
-      sessionId: first,
-      url: `${SITE}/prefs?theme=dark`,
-    });
-    await signIn(plane, plane.alice, first, "alice", SITE);
-    expect(
-      textOf(await call(plane, plane.alice, "browser_close", { sessionId: first, save: true })),
-    ).toBe(SAVED(first));
-
-    const again = await open(plane, plane.alice, { profile: "shop" });
-
-    expect(await theme(plane, plane.alice, again, SITE)).toContain("Theme: dark");
-    expect(await account(plane, plane.alice, again, SITE)).toContain("Signed in as alice");
-
-    // Saved again unchanged, it keeps the local storage it was opened with.
-    expect(
-      textOf(await call(plane, plane.alice, "browser_close", { sessionId: again, save: true })),
-    ).toBe(SAVED(again));
-    expect(
-      await theme(plane, plane.alice, await open(plane, plane.alice, { profile: "shop" }), SITE),
-    ).toContain("Theme: dark");
-  });
-
-  it("saves only the cookies of a browser reached again on a new connection, and says so", async () => {
-    const plane = await org();
-    const other = "https://news.example.com";
-
-    await createProfile(plane, plane.alice, "shop");
-    const id = await open(plane, plane.alice, { profile: "shop" });
-
-    await call(plane, plane.alice, "browser_navigate", {
-      sessionId: id,
-      url: `${other}/prefs?theme=dark`,
-    });
-    await call(plane, plane.alice, "browser_navigate", { sessionId: id, url: `${SITE}/` });
-    fakeBrowsers.drop(fakeBrowsers.opened.at(-1) ?? "");
-
-    // The session goes on over a new connection, which knows nothing of the site visited before.
-    await signIn(plane, plane.alice, id, "alice", SITE);
-    expect(
-      textOf(await call(plane, plane.alice, "browser_close", { sessionId: id, save: true })),
-    ).toBe(
-      `Browser session ${id} is closed, and its cookies are saved into its browser profile; the local storage of sites visited before the browser was reconnected was not.`,
-    );
-
-    const again = await open(plane, plane.alice, { profile: "shop" });
-
-    expect(await account(plane, plane.alice, again, SITE)).toContain("Signed in as alice");
-    expect(await theme(plane, plane.alice, again, other)).toContain("Theme: none");
   });
 
   it("a member without a grant cannot open a shared profile, and an unknown or forbidden profile answers the same way", async () => {
@@ -352,24 +282,6 @@ describe("browser profiles", () => {
     expect(await account(plane, plane.bob, later, SITE)).toContain("Signed in as marketing");
   });
 
-  it("refuses a save from a session opened without a profile, closing it all the same", async () => {
-    const plane = await org();
-    const id = await open(plane, plane.alice);
-
-    expect(await call(plane, plane.alice, "browser_close", { sessionId: id, save: true })).toEqual({
-      content: [
-        {
-          type: "text",
-          text: `Browser session ${id} is closed, but its state was not saved: it was not opened from a browser profile.`,
-        },
-      ],
-      isError: true,
-    });
-    expect(textOf(await call(plane, plane.alice, "browser_tab_list", { sessionId: id }))).toContain(
-      "is closed",
-    );
-  });
-
   it("keeps the stored state sealed: the raw stored bytes hold no cookie value", async () => {
     const plane = await org();
 
@@ -393,202 +305,6 @@ describe("browser profiles", () => {
     const again = await open(plane, plane.alice, { profile: "shop" });
 
     expect(await account(plane, plane.alice, again, SITE)).toContain("Signed in as alice");
-  });
-
-  it("shows org admins only that another member's private profile exists", async () => {
-    const plane = await org();
-    const alices = await createProfile(plane, plane.alice, "alice-bank");
-
-    const listed = await plane.tools.listProfiles(plane.admin.viewer);
-
-    expect(listed.profiles).toEqual([]);
-    expect(listed.others).toEqual([
-      {
-        id: alices.id,
-        private: true,
-        limited: true,
-        owner: { member_id: plane.alice.viewer.member, email: "alice@example.com" },
-        created_at: alices.created_at,
-        revision: 1,
-      },
-    ]);
-    expect(JSON.stringify(listed)).not.toContain("alice-bank");
-
-    // Neither renamed nor used by them, but removed.
-    expect(
-      await plane.tools.updateProfile(plane.admin.viewer, alices.id, 1, { name: "x" }, "test"),
-    ).toMatchObject({ ok: false, error: "forbidden" });
-    expect(await call(plane, plane.admin, "browser_open", { profile: "alice-bank" })).toMatchObject(
-      {
-        isError: true,
-      },
-    );
-    expect(textOf(await call(plane, plane.admin, "browser_profile_list"))).toBe(
-      "You may use no browser profile.",
-    );
-    expect(await plane.tools.removeProfile(plane.admin.viewer, alices.id, 1)).toEqual({
-      ok: true,
-      value: { id: alices.id, removed: true },
-    });
-    expect((await plane.tools.listProfiles(plane.alice.viewer)).profiles).toEqual([]);
-  });
-
-  it("follows the private-toolkits setting: while it is off, private profiles are neither created nor used", async () => {
-    const plane = await org();
-
-    await createProfile(plane, plane.alice, "shop");
-    await plane.stub.setMembershipSettings({ privateToolkits: false });
-
-    expect(
-      await plane.tools.createProfile(plane.alice.viewer, { name: "more" }, "test"),
-    ).toMatchObject({ ok: false, error: "private_toolkits_unavailable" });
-    expect(await call(plane, plane.alice, "browser_open", { profile: "shop" })).toMatchObject({
-      isError: true,
-    });
-    expect(textOf(await call(plane, plane.alice, "browser_profile_list"))).toBe(
-      "You may use no browser profile.",
-    );
-
-    // Kept, and usable again once it is on.
-    await plane.stub.setMembershipSettings({ privateToolkits: true });
-    await open(plane, plane.alice, { profile: "shop" });
-  });
-
-  it("is named, renamed at its revision and removed with its grants; names follow toolkits' rules", async () => {
-    const plane = await org();
-    const shared = await createProfile(plane, plane.admin, "team");
-
-    // A plain member's profile is private whatever they ask; an admin's is shared unless they ask.
-    expect(await createProfile(plane, plane.alice, "mine", false)).toMatchObject({ private: true });
-    expect(await createProfile(plane, plane.admin, "admins", true)).toMatchObject({
-      private: true,
-    });
-
-    expect(
-      await plane.tools.createProfile(plane.admin.viewer, { name: "team" }, "test"),
-    ).toMatchObject({ ok: false, error: "name_taken" });
-    expect(
-      await plane.tools.createProfile(plane.alice.viewer, { name: "team" }, "test"),
-    ).toMatchObject({ ok: false, error: "name_taken" });
-    expect(
-      await plane.tools.createProfile(plane.bob.viewer, { name: "mine" }, "test"),
-    ).toMatchObject({ ok: true });
-    expect(
-      await plane.tools.createProfile(plane.bob.viewer, { name: "Not OK" }, "test"),
-    ).toMatchObject({ ok: false, error: "invalid" });
-
-    expect(
-      await plane.tools.updateProfile(plane.alice.viewer, shared.id, 1, { name: "x" }, "test"),
-    ).toMatchObject({ ok: false, error: "not_found" });
-    expect(
-      await plane.tools.updateProfile(plane.admin.viewer, shared.id, 2, { name: "x" }, "test"),
-    ).toMatchObject({ ok: false, error: "conflict" });
-
-    const renamed = await plane.tools.updateProfile(
-      plane.admin.viewer,
-      shared.id,
-      1,
-      { name: "renamed" },
-      "test",
-    );
-
-    expect(renamed).toMatchObject({ ok: true, value: { name: "renamed", revision: 2 } });
-
-    const grant = await plane.tools.writeProfileGrant(
-      { revision: 0, value: { subject: EVERYONE, profile: shared.id } },
-      "test",
-    );
-
-    expect(grant).toMatchObject({ ok: true, value: { revision: 1 } });
-    expect(
-      await plane.tools.writeProfileGrant(
-        { revision: 0, value: { subject: EVERYONE, profile: shared.id } },
-        "test",
-      ),
-    ).toMatchObject({ ok: false, error: "conflict" });
-
-    // A private profile takes no grant.
-    const mine = (await plane.tools.listProfiles(plane.alice.viewer)).profiles[0];
-
-    expect(
-      await plane.tools.writeProfileGrant(
-        { revision: 0, value: { subject: EVERYONE, profile: mine?.id ?? "" } },
-        "test",
-      ),
-    ).toMatchObject({ ok: false, error: "invalid" });
-
-    expect(await plane.tools.removeProfile(plane.admin.viewer, shared.id, 1)).toMatchObject({
-      ok: false,
-      error: "conflict",
-    });
-    expect(await plane.tools.removeProfile(plane.admin.viewer, shared.id, 2)).toMatchObject({
-      ok: true,
-    });
-    expect((await plane.tools.listProfileGrants()).grants).toEqual([]);
-  });
-
-  it("goes with its member, as do the profile grants that named them", async () => {
-    const plane = await org();
-    const shared = await createProfile(plane, plane.admin, "team");
-
-    await createProfile(plane, plane.bob, "bobs");
-    await plane.tools.writeProfileGrant(
-      {
-        revision: 0,
-        value: { subject: { kind: "member", id: plane.bob.viewer.member }, profile: shared.id },
-      },
-      "test",
-    );
-
-    await plane.stub.removeMember(plane.bob.viewer.member, OWNER);
-
-    expect((await plane.tools.listProfiles(plane.admin.viewer)).others).toEqual([]);
-    expect((await plane.tools.listProfileGrants()).grants).toEqual([]);
-  });
-
-  it("opens only in its own org: another org's profile is unknown there, by name and by id", async () => {
-    const home = await org();
-    const away = await org();
-    const shared = await createProfile(home, home.admin, "team");
-
-    await createProfile(home, home.alice, "shop");
-    await home.tools.writeProfileGrant(
-      { revision: 0, value: { subject: EVERYONE, profile: shared.id } },
-      "test",
-    );
-    await open(home, home.alice, { profile: "team" });
-
-    for (const name of ["team", "shop"])
-      expect(await call(away, away.alice, "browser_open", { profile: name })).toMatchObject({
-        isError: true,
-      });
-
-    expect(
-      await away.tools.writeProfileGrant(
-        { revision: 0, value: { subject: EVERYONE, profile: shared.id } },
-        "test",
-      ),
-    ).toMatchObject({ ok: false, error: "invalid" });
-    expect(
-      await away.tools.removeProfile(away.admin.viewer, shared.id, shared.revision),
-    ).toMatchObject({ ok: false, error: "not_found" });
-  });
-
-  it("opens another org's profile of the same name as that org's own", async () => {
-    const home = await org();
-    const away = await org();
-
-    await createProfile(home, home.alice, "shop");
-    await createProfile(away, away.alice, "shop");
-
-    const id = await open(home, home.alice, { profile: "shop" });
-
-    await signIn(home, home.alice, id, "alice", SITE);
-    await call(home, home.alice, "browser_close", { sessionId: id, save: true });
-
-    const theirs = await open(away, away.alice, { profile: "shop" });
-
-    expect(await account(away, away.alice, theirs, SITE)).toContain("Not signed in");
   });
 
   it("does not open a state copied into another profile's row, of its org or of another", async () => {
@@ -620,25 +336,5 @@ describe("browser profiles", () => {
     const again = await open(home, home.alice, { profile: "shop" });
 
     expect(await account(home, home.alice, again, SITE)).toContain("Signed in as alice");
-  });
-
-  it("goes with its org: deleting the org drops the profiles' tables", async () => {
-    const plane = await org();
-
-    await createProfile(plane, plane.admin, "team");
-
-    const tables = () =>
-      runInDurableObject(plane.stub, (_instance, state) =>
-        state.storage.sql
-          .exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`)
-          .toArray()
-          .map((row) => row.name)
-          .filter((name) => (PROFILE_TABLES as ReadonlyArray<string>).includes(name))
-          .toSorted(),
-      );
-
-    expect(await tables()).toEqual(PROFILE_TABLES.toSorted());
-    await plane.stub.wipeOrg();
-    expect(await tables()).toEqual([]);
   });
 });

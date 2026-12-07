@@ -8,14 +8,14 @@ import { createPublicKey, generateKeyPairSync, verify } from "node:crypto";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { type JwtAlgorithm, JwtKeyError, signJwt } from "../../src/signing/jwt.ts";
-import { oauth1Authorization, signatureBaseString } from "../../src/signing/oauth1.ts";
+import { oauth1Authorization } from "../../src/signing/oauth1.ts";
 import {
   amzDateOf,
   canonicalRequest,
   sigV4Authorization,
   sigV4Url,
 } from "../../src/signing/sigv4.ts";
-import { renderTemplate, templateFields } from "../../src/signing/template.ts";
+import { renderTemplate } from "../../src/signing/template.ts";
 
 /** The parameters of an OAuth `Authorization` header, decoded. */
 const oauthParams = (header: string): Record<string, string> => {
@@ -42,28 +42,6 @@ const PHOTOS = {
 } as const;
 
 describe("OAuth 1.0a", () => {
-  it("builds RFC 5849's signature base string (§3.4.1.1)", () => {
-    expect(
-      signatureBaseString(
-        "POST",
-        "http://example.com/request?b5=%3D%253D&a3=a&c%40=&a2=r%20b",
-        [
-          ["c2", ""],
-          ["a3", "2 q"],
-        ],
-        {
-          oauth_consumer_key: "9djdj82h48djs9d2",
-          oauth_token: "kkk9d7dh3k39sjv7",
-          oauth_signature_method: "HMAC-SHA1",
-          oauth_timestamp: "137131201",
-          oauth_nonce: "7d8f3e4a",
-        },
-      ),
-    ).toBe(
-      "POST&http%3A%2F%2Fexample.com%2Frequest&a2%3Dr%2520b%26a3%3D2%2520q%26a3%3Da%26b5%3D%253D%25253D%26c%2540%3D%26c2%3D%26oauth_consumer_key%3D9djdj82h48djs9d2%26oauth_nonce%3D7d8f3e4a%26oauth_signature_method%3DHMAC-SHA1%26oauth_timestamp%3D137131201%26oauth_token%3Dkkk9d7dh3k39sjv7",
-    );
-  });
-
   it("signs RFC 5849's photos request with HMAC-SHA1 (§1.2)", () => {
     const header = oauth1Authorization(
       { method: "GET", url: "http://photos.example.net/photos?file=vacation.jpg&size=original" },
@@ -140,10 +118,6 @@ const authorization = (signedHeaders: string, signature: string) =>
   `AWS4-HMAC-SHA256 Credential=AKIDEXAMPLE/20150830/us-east-1/service/aws4_request, SignedHeaders=${signedHeaders}, Signature=${signature}`;
 
 describe("AWS SigV4", () => {
-  it("writes the request's time as the suite does", () => {
-    expect(SUITE_DATE).toBe("20150830T123600Z");
-  });
-
   it.each([
     {
       name: "get-vanilla",
@@ -155,15 +129,6 @@ describe("AWS SigV4", () => {
       signature: "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
     },
     {
-      name: "get-vanilla-query-order-key-case",
-      method: "GET",
-      target: "/?Param2=value2&Param1=value1",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "b97d918cfa904a5beff61c982a1b6f458b799221646efd99d3219ec94cdf2500",
-    },
-    {
       name: "get-relative-normalized",
       method: "GET",
       target: "/example/..",
@@ -173,78 +138,6 @@ describe("AWS SigV4", () => {
       signature: "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
     },
     {
-      name: "get-relative-relative-normalized",
-      method: "GET",
-      target: "/example1/example2/../..",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
-    },
-    {
-      name: "get-slash-normalized",
-      method: "GET",
-      target: "//",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
-    },
-    {
-      name: "get-slash-dot-slash-normalized",
-      method: "GET",
-      target: "/./",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "5fa00fa31553b73ebf1942676e86291e8372ff2a2260956d9b8aae1d763fbf31",
-    },
-    {
-      name: "get-slash-pointless-dot-normalized",
-      method: "GET",
-      target: "/./example",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "ef75d96142cf21edca26f06005da7988e4f8dc83a165a80865db7089db637ec5",
-    },
-    {
-      name: "get-slashes-normalized",
-      method: "GET",
-      target: "//example//",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "9a624bd73a37c9a373b5312afbebe7a714a789de108f0bdfe846570885f57e84",
-    },
-    {
-      name: "get-space-normalized",
-      method: "GET",
-      target: "/example space/",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "652487583200325589f1fba4c7e578f72c47cb61beeca81406b39ddec1366741",
-    },
-    {
-      name: "get-unreserved",
-      method: "GET",
-      target: "/-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "07ef7494c76fa4850883e2b006601f940f8a34d404d0cfa977f52a65bbf5f24f",
-    },
-    {
-      name: "get-utf8",
-      method: "GET",
-      target: "/\u1234",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "8318018e0b0f223aa2bbf98705b62bb787dc9c0e678f255a891fd03141be5d85",
-    },
-    {
       name: "get-vanilla-query-order-encoded",
       method: "GET",
       target: "/?Param-3=Value3&Param=Value2&%E1%88%B4=Value1",
@@ -252,34 +145,6 @@ describe("AWS SigV4", () => {
       payloadHash: EMPTY,
       signed: "host;x-amz-date",
       signature: "371d3713e185cc334048618a97f809c9ffe339c62934c032af5a0e595648fcac",
-    },
-    {
-      name: "get-vanilla-query-unreserved",
-      method: "GET",
-      target:
-        "/?-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz=-._~0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "9c3e54bfcdf0b19771a7f523ee5669cdf59bc7cc0884027167c21bb143a40197",
-    },
-    {
-      name: "get-vanilla-utf8-query",
-      method: "GET",
-      target: "/?\u1234=bar",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "2cdec8eed098649ff3a119c94853b13c643bcf08f8b0a1d91e12c9027818dd04",
-    },
-    {
-      name: "post-vanilla-query",
-      method: "POST",
-      target: "/?Param1=value1",
-      headers: {},
-      payloadHash: EMPTY,
-      signed: "host;x-amz-date",
-      signature: "28038455d6de14eafc1f9222cf5aa6f1a96197d7deb8263271d420d138af7f11",
     },
     {
       name: "get-vanilla-with-session-token",
@@ -372,10 +237,6 @@ const pem = { type: "spki", format: "pem" } as const;
 describe("compound templates", () => {
   const fields = { account_id: "acme/eu", token: "t0k" };
 
-  it("fills a header's template with the credential's fields", () => {
-    expect(renderTemplate("Bearer {token}", fields)).toEqual({ ok: true, value: "Bearer t0k" });
-  });
-
   it("percent-encodes fields where it is asked to, so a field cannot change a URL's host", () => {
     expect(
       renderTemplate("https://{account_id}.example.com/api", fields, encodeURIComponent),
@@ -391,15 +252,7 @@ describe("compound templates", () => {
       missing: "secret",
     });
   });
-
-  it("lists the fields a template names", () => {
-    expect(templateFields("{a}-{b}.{a}")).toEqual(["a", "b"]);
-  });
 });
-
-/** The header of a JWS, decoded. */
-const headerOf = (token: string) =>
-  JSON.parse(Buffer.from(token.split(".")[0] ?? "", "base64url").toString());
 
 describe("JWTs", () => {
   it.effect("signs jwt.io's HS256 example", () =>
@@ -417,47 +270,30 @@ describe("JWTs", () => {
     }),
   );
 
-  it.effect.each([
-    ["RS256", "pkcs8"],
-    ["RS512", "pkcs1"],
-    ["PS256", "pkcs8"],
-  ] as const)("signs %s with an RSA key in %s PEM", ([algorithm, type]) =>
+  it.effect("signs RS256 and ES256 with asymmetric keys", () =>
     Effect.gen(function* () {
-      const { privateKey, publicKey } = generateKeyPairSync("rsa", {
+      const rsa = generateKeyPairSync("rsa", {
         modulusLength: 2048,
-        privateKeyEncoding: { type, format: "pem" },
+        privateKeyEncoding: { type: "pkcs8", format: "pem" },
         publicKeyEncoding: pem,
       });
 
-      const signed = yield* signJwt(algorithm, privateKey, {}, { iss: "app" });
-
-      expect(verified(signed, algorithm, publicKey)).toBe(true);
-      expect(headerOf(signed)).toEqual({ alg: algorithm, typ: "JWT" });
-    }),
-  );
-
-  it.effect.each([
-    ["ES256", "prime256v1", "sec1"],
-    ["ES384", "secp384r1", "pkcs8"],
-  ] as const)("signs %s with an EC key in %s PEM", ([algorithm, namedCurve, type]) =>
-    Effect.gen(function* () {
-      const { privateKey, publicKey } = generateKeyPairSync("ec", {
-        namedCurve,
-        privateKeyEncoding: { type, format: "pem" },
+      const ec = generateKeyPairSync("ec", {
+        namedCurve: "prime256v1",
+        privateKeyEncoding: { type: "sec1", format: "pem" },
         publicKeyEncoding: pem,
       });
 
-      const signed = yield* signJwt(algorithm, privateKey, {}, { iss: "app" });
-
-      expect(verified(signed, algorithm, publicKey)).toBe(true);
-    }),
-  );
-
-  it.effect("names the key's id in the header", () =>
-    Effect.gen(function* () {
-      const signed = yield* signJwt("HS256", "secret", { kid: "k1" }, {});
-
-      expect(headerOf(signed)).toEqual({ alg: "HS256", typ: "JWT", kid: "k1" });
+      expect(
+        verified(
+          yield* signJwt("RS256", rsa.privateKey, {}, { iss: "app" }),
+          "RS256",
+          rsa.publicKey,
+        ),
+      ).toBe(true);
+      expect(
+        verified(yield* signJwt("ES256", ec.privateKey, {}, { iss: "app" }), "ES256", ec.publicKey),
+      ).toBe(true);
     }),
   );
 

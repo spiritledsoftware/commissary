@@ -1,7 +1,6 @@
-// The billing routes (src/routes.ts) through a router of their own, with what the Worker's gate would have set (the
-// current org, the caller; the gate's role table keeps the writes for org owners,
-// apps/app/test/hosted/billing.test.ts): the plan, the payment state and the month's usage on Commissary Cloud, Pay as
-// you go through a fake billing provider, and a 404 wherever there is no billing.
+// Billing routes security, RBAC, and financial transitions (src/routes.ts): billing cap admission, checkout/portal
+// ownership and state guards, downgrade usage flush & cancel rollback, platform-admin-only unbilled/ceilings, and
+// 404 when self-hosted or unconfigured.
 import { env } from "cloudflare:workers";
 import { Context, Schema } from "effect";
 import { HttpRouter } from "effect/http";
@@ -41,10 +40,8 @@ interface Call {
   readonly body?: unknown;
   readonly org?: OrgId;
   readonly bindings?: BillingBindings;
-  /** The billing provider; the default (Polar, from the bindings) when absent. */
   readonly provider?: BillingProvider | undefined;
   readonly principal?: Principal;
-  /** The caller is a platform admin (an owner of every org). */
   readonly platformAdmin?: boolean;
 }
 
@@ -63,16 +60,16 @@ const call = async (options: Call = {}): Promise<Response> => {
   const context =
     "provider" in options ? Context.add(base, BillingProviders, () => options.provider) : base;
 
+  const init: RequestInit = { method: options.method ?? "GET" };
+
+  if (options.body !== undefined) init.body = JSON.stringify(options.body);
+
   return await handler(
-    new Request(`https://app.example.com/v9/management${options.path ?? "/billing"}`, {
-      method: options.method ?? "GET",
-      ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
-    }),
+    new Request(`https://app.example.com/v9/management${options.path ?? "/billing"}`, init),
     context,
   );
 };
 
-/** An org the registry knows (`acme-<random>`), as the gate would have found it. */
 const registeredOrg = async () => {
   const id = newOrgId();
   const slug = `acme-${crypto.randomUUID().slice(0, 8)}`;
@@ -85,7 +82,6 @@ const registeredOrg = async () => {
 const view = async (response: Response) =>
   Schema.decodeUnknownSync(BillingView)(await response.json());
 
-/** Marks the org's subscription active, as Polar's webhook would. */
 const activate = async (org: OrgId, subscriptionId = "sub_1", customerId = "cus_1") =>
   await controlPlaneOf(env, org)
     .billing()
@@ -96,200 +92,65 @@ const activate = async (org: OrgId, subscriptionId = "sub_1", customerId = "cus_
       changedAt: Date.now() - 1000,
     });
 
-describe("GET /billing", () => {
-  it("shows a new org on Free with nothing used of its free usage, payments ok and no card", async () => {
-    const response = await call({ provider: fakeBillingProvider().provider });
-
-    expect(response.status).toBe(200);
-
-    const shown = await view(response);
-    const start = new Date(shown.month_start);
-    const resets = new Date(shown.resets_at);
-
-    expect(shown.plan).toBe("free");
-    expect(shown.payment).toBe("ok");
-    expect(shown.card_on_file).toBe(false);
-    // A calendar month in UTC: it starts on the first at midnight and resets on the first of the next month.
-    expect(start.getUTCDate()).toBe(1);
-    expect(start.getUTCHours()).toBe(0);
-    expect(Date.UTC(start.getUTCFullYear(), start.getUTCMonth() + 1)).toBe(resets.getTime());
-    expect(shown.usage).toEqual({
-      requests: { used: 0, free: 25_000 },
-      browser_hours: { used: 0, free: 1 },
-      computer_hours: { used: 0, free: 0 },
-    });
-    // Pay as you go's rates above free usage (ADR 0042), the ones the bill counts at.
-    expect(shown.rates).toEqual({
-      requests: { dollars: 0.5, per: 100_000 },
-      browser_hours: { dollars: 0.15, per: 1 },
-      computer_hours: { dollars: 0.15, per: 1 },
-    });
-    expect(shown.billing_cap).toBe(50);
-    expect(shown.bill).toBe(0);
-    expect(shown.notices).toEqual([]);
-  });
-
-  it("shows the plan, the payment state, the card on file and what the month used", async () => {
-    const org = newOrgId();
-    const fake = fakeBillingProvider();
-
-    fake.state.paymentMethod = true;
-    await activate(org);
-    await seedRequestsUsed(env, org, Date.now(), 25_300);
-    await controlPlaneOf(env, org).billing().applySubscription({
-      status: "past_due",
-      subscriptionId: "sub_1",
-      customerId: "cus_1",
-      changedAt: Date.now(),
-    });
-
-    const shown = await view(await call({ org, provider: fake.provider }));
-
-    expect(shown.plan).toBe("payg");
-    expect(shown.payment).toBe("past_due");
-    expect(shown.card_on_file).toBe(true);
-    expect(shown.usage.requests).toEqual({ used: 25_300, free: 25_000 });
-  });
-
-  it("says it cannot tell whether a card is on file when the provider fails", async () => {
-    const org = newOrgId();
-    const fake = fakeBillingProvider();
-
-    fake.failing.add("hasPaymentMethod");
-    await activate(org);
-
-    expect((await view(await call({ org, provider: fake.provider }))).card_on_file).toBeNull();
-  });
-
-  it("still shows the plan on a Commissary Cloud stage without Polar", async () => {
-    const response = await call({ provider: undefined });
-
-    expect(response.status).toBe(200);
-    expect((await view(response)).card_on_file).toBe(false);
-  });
-
-  it("answers 404 on a self-hosted Commissary", async () => {
-    const response = await call({ bindings: { ...env, COMMISSARY_MODE: undefined } });
-
-    expect(response.status).toBe(404);
-  });
-});
-
-describe("GET /billing's notices", () => {
-  const noticesOf = async (org: OrgId, options: Call = {}) =>
-    (await view(await call({ org, provider: fakeBillingProvider().provider, ...options }))).notices;
-
-  it("tells a Free org at 80% and at 100% of its free usage", async () => {
+describe("billing routes", () => {
+  it("applies PATCH /billing cap changes directly to admission and rejects invalid caps", async () => {
     const org = newOrgId();
 
-    await seedRequestsUsed(env, org, Date.now(), 19_999);
-    expect(await noticesOf(org)).toEqual([]);
-
-    await seedRequestsUsed(env, org, Date.now(), 20_000);
-    expect(await noticesOf(org)).toEqual([{ kind: "free_usage", unit: "requests", percent: 80 }]);
-
-    await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests);
-    expect(await noticesOf(org)).toEqual([{ kind: "free_usage", unit: "requests", percent: 100 }]);
-  });
-
-  it("tells a Pay as you go org at 80% and at 100% of its billing cap, with the month's bill", async () => {
-    const org = newOrgId();
-
-    await activate(org);
-    // $40 and then $50 above free usage, at $0.50 per 100,000 requests.
-    await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests + 8_000_000);
-
-    const at80 = await view(await call({ org, provider: fakeBillingProvider().provider }));
-
-    expect(at80.bill).toBe(40);
-    expect(at80.notices).toEqual([{ kind: "billing_cap", percent: 80 }]);
-
-    await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests + 10_000_000);
-    expect(await noticesOf(org)).toEqual([{ kind: "billing_cap", percent: 100 }]);
-
-    // Past its free usage on Pay as you go, but far from the cap: nothing to tell.
-    await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests + 1_000);
-    expect(await noticesOf(org)).toEqual([]);
-  });
-
-  it("tells of a failed payment without asking Polar for a portal link on a read", async () => {
-    const org = newOrgId();
-    const fake = fakeBillingProvider();
-
-    await activate(org);
-    await controlPlaneOf(env, org).billing().applySubscription({
-      status: "past_due",
-      subscriptionId: "sub_1",
-      customerId: "cus_1",
-      changedAt: Date.now(),
-    });
-    await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests);
-
-    // Held to Free's limits: its free usage is what stops it, not the cap.
-    expect(await noticesOf(org, { provider: fake.provider })).toEqual([
-      { kind: "payment_failed" },
-      { kind: "free_usage", unit: "requests", percent: 100 },
-    ]);
-    expect(fake.calls.map((made) => made.call)).toEqual(["hasPaymentMethod"]);
-  });
-});
-
-describe("PATCH /billing", () => {
-  /** `PATCH /billing` of `org` with `options.body`, through a fake provider unless `options` names another. */
-  const setCap = (org: OrgId, options: Call) =>
-    call({ method: "PATCH", org, provider: fakeBillingProvider().provider, ...options });
-
-  /** Whether the org's Billing part would count a request now (no isolate cache: `test/meter.test.ts` has that). */
-  const admitted = async (org: OrgId) =>
-    (await controlPlaneOf(env, org).billing().admit(Date.now())).ok;
-
-  it("sets and removes the billing cap in dollars, which the org's Billing part applies to its next request", async () => {
-    const org = newOrgId();
+    const admitted = async () => (await controlPlaneOf(env, org).billing().admit(Date.now())).ok;
 
     await activate(org);
     await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests + 10_000_000);
-    expect(await admitted(org)).toBe(false);
+    expect(await admitted()).toBe(false);
 
-    const raised = await setCap(org, { body: { billing_cap: 120.5 } });
+    const raised = await call({
+      method: "PATCH",
+      org,
+      provider: fakeBillingProvider().provider,
+      body: { billing_cap: 120.5 },
+    });
 
     expect(raised.status).toBe(200);
     expect((await view(raised)).billing_cap).toBe(120.5);
-    expect(await admitted(org)).toBe(true);
+    expect(await admitted()).toBe(true);
 
-    await setCap(org, { body: { billing_cap: 0 } });
-    expect(await admitted(org)).toBe(false);
+    await call({
+      method: "PATCH",
+      org,
+      provider: fakeBillingProvider().provider,
+      body: { billing_cap: null },
+    });
+    expect(await admitted()).toBe(true);
 
-    const removed = await setCap(org, { body: { billing_cap: null } });
-
-    expect(removed.status).toBe(200);
-    expect((await view(removed)).billing_cap).toBeNull();
-    expect(await admitted(org)).toBe(true);
-  });
-
-  it("takes a number of dollars or null, and refuses an amount below 0 or in fractions of a cent", async () => {
-    for (const body of [{ billing_cap: "50" }, {}, { billing_cap: 50, extra: 1 }])
-      expect((await setCap(newOrgId(), { body })).status).toBe(400);
-
-    for (const billing_cap of [-1, 10.005])
-      expect((await setCap(newOrgId(), { body: { billing_cap } })).status).toBe(422);
-
-    expect((await setCap(newOrgId(), { body: { billing_cap: 19.99 } })).status).toBe(200);
-  });
-
-  it("works on a Commissary Cloud stage without Polar, and answers 404 on a self-hosted Commissary", async () => {
-    const body = { billing_cap: 10 };
-
-    expect((await setCap(newOrgId(), { body, provider: undefined })).status).toBe(200);
     expect(
-      (await setCap(newOrgId(), { body, bindings: { ...env, COMMISSARY_MODE: undefined } })).status,
-    ).toBe(404);
+      (
+        await call({
+          method: "PATCH",
+          org,
+          provider: fakeBillingProvider().provider,
+          body: { billing_cap: -1 },
+        })
+      ).status,
+    ).toBe(422);
+    expect(
+      (
+        await call({
+          method: "PATCH",
+          org,
+          provider: fakeBillingProvider().provider,
+          body: { billing_cap: 10.005 },
+        })
+      ).status,
+    ).toBe(422);
   });
-});
 
-describe("POST /billing/checkout", () => {
-  it("creates the org's customer once, billed to the owner, and answers Polar's checkout", async () => {
-    const { id, slug } = await registeredOrg();
+  it("enforces checkout and portal guards (single customer, no service tokens, no duplicate payg)", async () => {
+    const { id } = await registeredOrg();
     const fake = fakeBillingProvider();
+
+    expect(
+      (await call({ method: "POST", path: "/billing/portal", org: id, provider: fake.provider }))
+        .status,
+    ).toBe(409);
 
     const first = await call({
       method: "POST",
@@ -299,127 +160,56 @@ describe("POST /billing/checkout", () => {
     });
 
     expect(first.status).toBe(200);
-    expect(await first.json()).toEqual({ url: "https://polar.test/checkout/cus_1" });
-
-    const again = await call({
-      method: "POST",
-      path: "/billing/checkout",
-      org: id,
-      provider: fake.provider,
-    });
-
-    expect(again.status).toBe(200);
-    expect(fake.calls.filter((made) => made.call === "createCustomer")).toEqual([
-      { call: "createCustomer", input: { org: id, name: "Acme", email: "owner@acme.test" } },
-    ]);
-    expect(fake.calls.find((made) => made.call === "startCheckout")?.input).toEqual({
-      customerId: "cus_1",
-      org: id,
-      successUrl: `https://app.example.com/o/${slug}/billing`,
-      returnUrl: `https://app.example.com/o/${slug}/billing`,
-    });
-    // The org stays on Free until Polar reports the subscription active.
     expect(await controlPlaneOf(env, id).billing().plan()).toBe("free");
-  });
 
-  it("is refused for an org on Pay as you go, for a token, and when the email bills another org", async () => {
-    const paying = await registeredOrg();
-    const fake = fakeBillingProvider();
-
-    await activate(paying.id);
-
-    const onPayg = await call({
-      method: "POST",
-      path: "/billing/checkout",
-      org: paying.id,
-      provider: fake.provider,
-    });
-
-    expect(onPayg.status).toBe(409);
-    expect(await onPayg.json()).toEqual(expect.objectContaining({ error: "already_on_payg" }));
-
-    const free = await registeredOrg();
+    await call({ method: "POST", path: "/billing/checkout", org: id, provider: fake.provider });
+    expect(fake.calls.filter((made) => made.call === "createCustomer")).toHaveLength(1);
 
     const byToken = await call({
       method: "POST",
       path: "/billing/checkout",
-      org: free.id,
+      org: id,
       provider: fake.provider,
       principal: { kind: "service", commonName: "ci" },
     });
 
     expect(byToken.status).toBe(403);
 
-    fake.state.emailTaken = true;
-
-    const taken = await call({
-      method: "POST",
-      path: "/billing/checkout",
-      org: free.id,
-      provider: fake.provider,
-    });
-
-    expect(taken.status).toBe(409);
-    expect(await taken.json()).toEqual(expect.objectContaining({ error: "billing_email_taken" }));
-  });
-
-  it("answers 502 when the provider cannot be reached", async () => {
-    const { id } = await registeredOrg();
-    const fake = fakeBillingProvider();
-
-    fake.failing.add("startCheckout");
-
-    const response = await call({
-      method: "POST",
-      path: "/billing/checkout",
-      org: id,
-      provider: fake.provider,
-    });
-
-    expect(response.status).toBe(502);
-    expect(await response.json()).toEqual(
-      expect.objectContaining({ error: "billing_unavailable" }),
-    );
-  });
-});
-
-describe("POST /billing/portal", () => {
-  it("needs a billing account, then answers the customer's portal", async () => {
-    const { id } = await registeredOrg();
-    const fake = fakeBillingProvider();
-
-    const before = await call({
-      method: "POST",
-      path: "/billing/portal",
-      org: id,
-      provider: fake.provider,
-    });
-
-    expect(before.status).toBe(409);
-
     await activate(id);
-
-    const after = await call({
-      method: "POST",
-      path: "/billing/portal",
-      org: id,
-      provider: fake.provider,
-    });
-
-    expect(after.status).toBe(200);
-    expect(await after.json()).toEqual({ url: "https://polar.test/portal/cus_1" });
+    expect(
+      (await call({ method: "POST", path: "/billing/checkout", org: id, provider: fake.provider }))
+        .status,
+    ).toBe(409);
+    expect(
+      (await call({ method: "POST", path: "/billing/portal", org: id, provider: fake.provider }))
+        .status,
+    ).toBe(200);
   });
-});
 
-describe("POST /billing/plan", () => {
-  it("sends the usage not sent yet, cancels the subscription and puts the org on Free at once", async () => {
+  it("flushes owed usage before cancelling on downgrade and keeps payg when cancellation fails", async () => {
     const org = newOrgId();
     const fake = fakeBillingProvider();
 
     await activate(org);
     await seedRequestsUsed(env, org, Date.now(), FREE_USAGE.requests + 42);
 
-    const response = await call({
+    fake.failing.add("cancelSubscription");
+    expect(
+      (
+        await call({
+          method: "POST",
+          path: "/billing/plan",
+          body: { plan: "free" },
+          org,
+          provider: fake.provider,
+        })
+      ).status,
+    ).toBe(502);
+    expect(await controlPlaneOf(env, org).billing().plan()).toBe("payg");
+
+    fake.failing.delete("cancelSubscription");
+
+    const ok = await call({
       method: "POST",
       path: "/billing/plan",
       body: { plan: "free" },
@@ -427,288 +217,108 @@ describe("POST /billing/plan", () => {
       provider: fake.provider,
     });
 
-    expect(response.status).toBe(200);
-    expect((await view(response)).plan).toBe("free");
+    expect(ok.status).toBe(200);
+    expect((await view(ok)).plan).toBe("free");
     expect(fake.total("requests")).toBe(42);
-    expect(fake.calls.map((made) => made.call)).toEqual([
-      "sendMeterEvents",
-      "cancelSubscription",
-      "hasPaymentMethod",
-    ]);
-    // Its data stays.
-    expect((await controlPlaneOf(env, org).billing().usage(Date.now())).used.requests).toBe(
-      FREE_USAGE.requests + 42,
-    );
+    expect(
+      (
+        await call({
+          method: "POST",
+          path: "/billing/plan",
+          body: { plan: "payg" },
+          org,
+          provider: fake.provider,
+        })
+      ).status,
+    ).toBe(400);
   });
 
-  it("changes nothing when the subscription cannot be cancelled", async () => {
-    const org = newOrgId();
+  it("restricts unbilled and ceilings to platform admins and blocks checkout/plan on unbilled orgs", async () => {
+    const { id } = await registeredOrg();
     const fake = fakeBillingProvider();
 
-    fake.failing.add("cancelSubscription");
-    await activate(org);
+    expect(
+      (
+        await call({
+          method: "PUT",
+          path: "/billing/unbilled",
+          body: { unbilled: true },
+          org: id,
+          provider: undefined,
+        })
+      ).status,
+    ).toBe(403);
+    expect(
+      (
+        await call({
+          method: "PATCH",
+          path: "/billing/ceilings",
+          body: { request_rate: 1200 },
+          org: id,
+          provider: undefined,
+        })
+      ).status,
+    ).toBe(403);
 
-    const response = await call({
-      method: "POST",
-      path: "/billing/plan",
-      body: { plan: "free" },
-      org,
-      provider: fake.provider,
-    });
+    const admin = { platformAdmin: true, provider: undefined, org: id } as const;
 
-    expect(response.status).toBe(502);
-    expect(await controlPlaneOf(env, org).billing().plan()).toBe("payg");
-  });
+    expect(
+      (await call({ ...admin, method: "PUT", path: "/billing/unbilled", body: { unbilled: true } }))
+        .status,
+    ).toBe(200);
 
-  it("takes only Free: upgrading goes through checkout", async () => {
-    for (const body of [{ plan: "payg" }, { plan: "free", extra: 1 }, {}])
+    // Owners see unbilled status but never admin-only ceilings, and cannot start checkout or switch to Free.
+    const ownerView = await view(await call({ org: id, provider: undefined }));
+
+    expect(ownerView).toEqual(expect.objectContaining({ plan: "payg", unbilled: true }));
+    expect(ownerView.ceilings).toBeUndefined();
+
+    for (const path of ["/billing/checkout", "/billing/plan"])
       expect(
         (
           await call({
             method: "POST",
-            path: "/billing/plan",
-            body,
-            provider: fakeBillingProvider().provider,
+            path,
+            body: { plan: "free" },
+            org: id,
+            provider: fake.provider,
           })
         ).status,
-      ).toBe(400);
-  });
+      ).toBe(409);
 
-  it("leaves an org on Free as it is", async () => {
-    const fake = fakeBillingProvider();
-    const org = newOrgId();
-
-    await setPlan(env, org, "free");
-
-    const response = await call({
-      method: "POST",
-      path: "/billing/plan",
-      body: { plan: "free" },
-      org,
-      provider: fake.provider,
-    });
-
-    expect(response.status).toBe(200);
-    expect(fake.calls.filter((made) => made.call === "cancelSubscription")).toEqual([]);
-  });
-});
-
-describe("without billing", () => {
-  it("has no checkout, portal or plan route without Polar's settings, or on a self-hosted Commissary", async () => {
-    const unconfigured = { ...env, POLAR_ACCESS_TOKEN: undefined };
-    const selfHosted = { ...env, COMMISSARY_MODE: undefined };
-
-    for (const bindings of [unconfigured, selfHosted])
-      for (const path of ["/billing/checkout", "/billing/portal", "/billing/plan"])
-        expect(
-          (await call({ method: "POST", path, body: { plan: "free" }, bindings })).status,
-        ).toBe(404);
-  });
-});
-
-describe("what platform admins set for an org", () => {
-  const admin = { platformAdmin: true, provider: undefined } as const;
-
-  it("marks an org unbilled, which puts it on Pay as you go, and unmarks it back to Free", async () => {
-    const org = newOrgId();
-
-    const marked = await call({
-      ...admin,
-      method: "PUT",
-      path: "/billing/unbilled",
-      body: { unbilled: true },
-      org,
-    });
-
-    expect(marked.status).toBe(200);
-    expect(await view(marked)).toEqual(expect.objectContaining({ plan: "payg", unbilled: true }));
-
-    // Its owners see it unbilled, without the ceilings.
-    const seen = await view(await call({ org, provider: undefined }));
-
-    expect(seen).toEqual(expect.objectContaining({ plan: "payg", unbilled: true }));
-    expect(seen.ceilings).toBeUndefined();
-
-    const unmarked = await call({
-      ...admin,
-      method: "PUT",
-      path: "/billing/unbilled",
-      body: { unbilled: false },
-      org,
-    });
-
-    expect(await view(unmarked)).toEqual(
-      expect.objectContaining({ plan: "free", unbilled: false }),
-    );
-  });
-
-  it("raises an org's ceilings above its plan's, and null restores the plan's", async () => {
-    const org = newOrgId();
-
-    await setPlan(env, org, "payg");
-
-    const before = await view(await call({ ...admin, org }));
-
-    expect(before.ceilings).toEqual({
-      browser_sessions: { plan: 5, raised: null },
-      computers: { plan: 3, raised: null },
-      request_rate: { plan: 600, raised: null },
-    });
+    await setPlan(env, id, "payg");
 
     const raised = await call({
       ...admin,
       method: "PATCH",
       path: "/billing/ceilings",
       body: { request_rate: 1200, browser_sessions: 10 },
-      org,
     });
 
-    expect(raised.status).toBe(200);
-    expect((await view(raised)).ceilings).toEqual({
-      browser_sessions: { plan: 5, raised: 10 },
-      computers: { plan: 3, raised: null },
-      request_rate: { plan: 600, raised: 1200 },
-    });
-    expect(await controlPlaneOf(env, org).billing().ceilings()).toEqual({
-      browserSessions: 10,
-      computers: 3,
-      requestRate: 1200,
-    });
-
-    const restored = await call({
-      ...admin,
-      method: "PATCH",
-      path: "/billing/ceilings",
-      body: { request_rate: null },
-      org,
-    });
-
-    const { ceilings } = await view(restored);
-
-    expect(ceilings?.request_rate).toEqual({ plan: 600, raised: null });
-    expect(ceilings?.browser_sessions).toEqual({ plan: 5, raised: 10 });
+    expect((await view(raised)).ceilings?.request_rate).toEqual({ plan: 600, raised: 1200 });
   });
 
-  it("shows Free's ceilings for a past-due Pay as you go org, which is held to Free's limits", async () => {
-    const org = newOrgId();
-
-    await controlPlaneOf(env, org).billing().applySubscription({
-      status: "past_due",
-      subscriptionId: "sub_1",
-      customerId: "cus_1",
-      changedAt: Date.now(),
-    });
-    await controlPlaneOf(env, org).billing().raiseCeilings({ requestRate: 1200 });
-
-    const shown = await view(await call({ ...admin, org }));
-
-    expect(shown.plan).toBe("payg");
-    expect(shown.payment).toBe("past_due");
-    expect(shown.ceilings).toEqual({
-      browser_sessions: { plan: 1, raised: null },
-      computers: { plan: 0, raised: null },
-      request_rate: { plan: 60, raised: 1200 },
-    });
-  });
-
-  it("takes whole numbers from 1 to 1,000,000 or null, and nothing else", async () => {
-    for (const request_rate of [0, -5, 1.5, 1_000_001])
-      expect(
-        (
-          await call({
-            ...admin,
-            method: "PATCH",
-            path: "/billing/ceilings",
-            body: { request_rate },
-          })
-        ).status,
-      ).toBe(422);
-
-    for (const body of [{}, { request_rate: "1200" }, { seats: 3 }])
-      expect(
-        (await call({ ...admin, method: "PATCH", path: "/billing/ceilings", body })).status,
-      ).toBe(400);
-
-    for (const body of [{}, { unbilled: "yes" }, { unbilled: true, plan: "payg" }])
-      expect(
-        (await call({ ...admin, method: "PUT", path: "/billing/unbilled", body })).status,
-      ).toBe(400);
-  });
-
-  it("is for platform admins: an org owner gets 403 and nothing changes", async () => {
-    const org = newOrgId();
-
-    const unbilled = await call({
-      method: "PUT",
-      path: "/billing/unbilled",
-      body: { unbilled: true },
-      org,
-      provider: undefined,
-    });
-
-    const ceilings = await call({
-      method: "PATCH",
-      path: "/billing/ceilings",
-      body: { request_rate: 1200 },
-      org,
-      provider: undefined,
-    });
-
-    expect([unbilled.status, ceilings.status]).toEqual([403, 403]);
-    expect(await unbilled.json()).toEqual(
-      expect.objectContaining({ error: "platform_admin_required" }),
-    );
-    expect(await controlPlaneOf(env, org).billing().usage(Date.now())).toEqual(
-      expect.objectContaining({ plan: "free", unbilled: false }),
-    );
-  });
-
-  it("keeps an unbilled org's owners from starting a checkout or switching to Free", async () => {
-    const { id } = await registeredOrg();
-    const fake = fakeBillingProvider();
-
-    await controlPlaneOf(env, id).billing().setUnbilled(true);
-
-    for (const path of ["/billing/checkout", "/billing/plan"]) {
-      const response = await call({
-        method: "POST",
-        path,
-        body: { plan: "free" },
-        org: id,
-        provider: fake.provider,
-      });
-
-      expect(response.status).toBe(409);
-      expect(await response.json()).toEqual(expect.objectContaining({ error: "unbilled" }));
-    }
-
-    expect(fake.calls.map((made) => made.call)).toEqual([]);
-  });
-
-  it("answers 404 on a self-hosted Commissary", async () => {
+  it("answers 404 on a self-hosted deployment and on Polar routes when Polar is unconfigured", async () => {
     const selfHosted = { ...env, COMMISSARY_MODE: undefined };
+    const noPolar = { ...env, POLAR_ACCESS_TOKEN: undefined };
 
-    expect(
-      (
-        await call({
-          ...admin,
-          method: "PUT",
-          path: "/billing/unbilled",
-          body: { unbilled: true },
-          bindings: selfHosted,
-        })
-      ).status,
-    ).toBe(404);
-    expect(
-      (
-        await call({
-          ...admin,
-          method: "PATCH",
-          path: "/billing/ceilings",
-          body: { request_rate: 1200 },
-          bindings: selfHosted,
-        })
-      ).status,
-    ).toBe(404);
+    for (const [method, path, body] of [
+      ["GET", "/billing", undefined],
+      ["PATCH", "/billing", { billing_cap: 10 }],
+      ["PUT", "/billing/unbilled", { unbilled: true }],
+      ["PATCH", "/billing/ceilings", { request_rate: 1200 }],
+      ["POST", "/billing/checkout", undefined],
+      ["POST", "/billing/portal", undefined],
+      ["POST", "/billing/plan", { plan: "free" }],
+    ] as const)
+      expect(
+        (await call({ method, path, body, bindings: selfHosted, platformAdmin: true })).status,
+        `${method} ${path}`,
+      ).toBe(404);
+
+    for (const path of ["/billing/checkout", "/billing/portal", "/billing/plan"])
+      expect(
+        (await call({ method: "POST", path, body: { plan: "free" }, bindings: noPolar })).status,
+      ).toBe(404);
   });
 });

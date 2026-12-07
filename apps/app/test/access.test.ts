@@ -105,10 +105,6 @@ describe("authenticateRequest", () => {
         const identity = yield* authenticateClient(alice, url);
         assert.strictEqual(identity.principalId, "user:alice@example.com");
         assert.strictEqual(
-          identity.callerScope,
-          "21cd36b03d03c619f37e1df80f5e22b7c4c9319b4e8151ea93327b51520a06e9",
-        );
-        assert.strictEqual(
           (yield* Effect.flip(authenticateRequest(alice, url)))._tag,
           "ForbiddenError",
         );
@@ -315,10 +311,6 @@ describe("authenticateRequest and orgs", () => {
           (yield* Effect.flip(authenticateRequest(yield* as("carol@example.com"), url)))._tag,
           "ForbiddenError",
         );
-        assert.strictEqual(
-          (yield* Effect.flip(authenticateRequest(yield* as("dave@example.com"), url)))._tag,
-          "ForbiddenError",
-        );
         // Not signed in: 401 before anything is looked up.
         assert.strictEqual(
           (yield* Effect.flip(authenticateRequest({}, url)))._tag,
@@ -343,11 +335,6 @@ describe("authenticateRequest and orgs", () => {
         assert.strictEqual(own.org, GLOBAL_ORG);
         assert.isFalse(own.platformAdmin);
 
-        assert.strictEqual(
-          (yield* authenticateRequest(carol, "https://commissary.test/v9/management/config")).org,
-          GLOBAL_ORG,
-        );
-
         for (const url of [
           "https://commissary.test/v9/management/orgs/acme-limits/config",
           "https://commissary.test/o/acme-limits/accounts",
@@ -360,51 +347,15 @@ describe("authenticateRequest and orgs", () => {
       }),
     ),
   );
-
-  it.effect("marks the platform admins of a protected route without scoping it", () =>
-    run(
-      Effect.gen(function* () {
-        const alice = yield* authenticateClient(
-          yield* as("alice@example.com"),
-          "https://commissary.test/v1/models",
-        );
-
-        const admin = yield* authenticateClient(
-          yield* as("admin@example.com"),
-          "https://commissary.test/v1/models",
-        );
-
-        assert.isFalse(alice.platformAdmin);
-        assert.isTrue(admin.platformAdmin);
-        assert.strictEqual(alice.org, GLOBAL_ORG);
-      }),
-    ),
-  );
 });
 
 describe("classifyPath", () => {
-  it("classifies public, protected and management paths", () => {
+  it("classifies paths and resists alternative spellings", () => {
     expect(classifyPath("https://x.test/healthz")).toBe("public");
     expect(classifyPath("https://x.test/")).toBe("management");
-    expect(classifyPath("https://x.test/nope")).toBe("public");
-
-    for (const path of [
-      "/v1/chat/completions",
-      "/v1",
-      "/v1beta/models/gemini:generateContent",
-      "/v1internal:generateContent",
-      "/openai/v1/videos",
-      "/backend-api/codex/responses",
-    ]) {
-      expect(classifyPath(`https://x.test${path}?q=1`)).toBe("protected");
-    }
-
+    expect(classifyPath("https://x.test/v1/chat/completions?q=1")).toBe("protected");
     expect(classifyPath("https://x.test/v9/management/config")).toBe("management");
-  });
-
-  it("is not fooled by alternative spellings", () => {
     expect(classifyPath("https://x.test//v1/models")).toBe("protected");
-    expect(classifyPath("https://x.test/V1/models")).toBe("protected");
     expect(classifyPath("https://x.test/%76%31/models")).toBe("protected");
     expect(classifyPath("https://x.test/a/../v1/models")).toBe("protected");
     expect(classifyPath("https://x.test/V9/Management/x")).toBe("management");

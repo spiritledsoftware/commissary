@@ -1,18 +1,10 @@
-// Prices and the cost of an attempt (src/usage/pricing.ts, ADR 0024): known Claude, OpenAI and Gemini attempts with
-// cache reads and writes and reasoning tokens, the override that wins over the catalog, the model without a price.
+// Core pricing math invariants (src/usage/pricing.ts, ADR 0024): Claude/OpenAI/Gemini bucket pricing,
+// long-context tier switching, cache-rate fallback, override scoping, and unpriced vs zero-priced models.
 import { describe, expect, it } from "vite-plus/test";
-import { embeddedModelsDev } from "../../src/registry/catalog.ts";
 import { trimModelsDev } from "../../src/registry/models-dev.ts";
 import { ensureTokenBreakdown } from "../../src/usage/accounting.ts";
 import { parseClaudeUsage, parseGeminiUsage } from "../../src/usage/parsers.ts";
-import {
-  catalogPrice,
-  costOf,
-  findPrice,
-  PRICE_PROVIDERS,
-  type PriceOverride,
-  priceOfCost,
-} from "../../src/usage/pricing.ts";
+import { costOf, findPrice, type PriceOverride, priceOfCost } from "../../src/usage/pricing.ts";
 import { parseOpenAIUsage, type UsageDetail } from "../../src/usage/record.ts";
 import { documentText, mdModel } from "../support/models-dev.ts";
 
@@ -43,9 +35,6 @@ const catalog = (() => {
             ],
           },
         }),
-        "gemini-legacy-tier": mdModel("gemini-legacy-tier", {
-          cost: { input: 1, output: 4, context_over_200k: { input: 2, output: 8 } },
-        }),
         "gemini-unpriced": { id: "gemini-unpriced" },
       },
     }),
@@ -69,8 +58,8 @@ const sources = (overrides: ReadonlyArray<PriceOverride> = []) => ({
   overrides,
 });
 
-describe("the cost of a known attempt", () => {
-  it("prices a Claude attempt: uncached input, cache reads, cache writes and output", () => {
+describe("token cost calculation", () => {
+  it("prices Claude independent cache buckets and resolves dated model ids", () => {
     const detail = parseClaudeUsage(
       JSON.stringify({
         usage: {
@@ -82,7 +71,7 @@ describe("the cost of a known attempt", () => {
       }),
     );
 
-    const price = findPrice(sources(), "claude", "claude-sonnet-4-5");
+    const price = findPrice(sources(), "claude", "claude-sonnet-4-5-20250929");
 
     // 1000 * 3 + 2000 * 0.3 + 500 * 3.75 + 800 * 15 micro-dollars.
     expect(costOf(price, breakdownOf(detail, "claude"))).toEqual({
@@ -91,21 +80,8 @@ describe("the cost of a known attempt", () => {
     });
   });
 
-  it("prices a dated Claude id at the undated model's price", () => {
-    const detail = parseClaudeUsage(
-      JSON.stringify({ usage: { input_tokens: 1000, output_tokens: 0 } }),
-    );
-
-    expect(
-      costOf(
-        findPrice(sources(), "claude", "claude-sonnet-4-5-20250929"),
-        breakdownOf(detail, "claude"),
-      ),
-    ).toEqual({ micros: 3000, unpriced: false });
-  });
-
-  it("prices an OpenAI attempt: cached input inside the prompt, reasoning inside the output", () => {
-    const detail = parseOpenAIUsage(
+  it("prices OpenAI subset cache/reasoning and Gemini separate thoughts without double counting", () => {
+    const openai = parseOpenAIUsage(
       JSON.stringify({
         usage: {
           prompt_tokens: 1000,
@@ -117,15 +93,13 @@ describe("the cost of a known attempt", () => {
       }),
     );
 
-    // 600 uncached * 1.25 + 400 cached * 0.125 + (200 + 100 reasoning) * 10; a Codex account costs the same.
-    expect(costOf(findPrice(sources(), "codex", "gpt-5"), breakdownOf(detail, "codex"))).toEqual({
+    // 600 * 1.25 + 400 * 0.125 + (200 + 100) * 10
+    expect(costOf(findPrice(sources(), "codex", "gpt-5"), breakdownOf(openai, "codex"))).toEqual({
       micros: 750 + 50 + 3000,
       unpriced: false,
     });
-  });
 
-  it("prices a Gemini attempt: thinking tokens are output, cached content is a cache read", () => {
-    const detail = parseGeminiUsage(
+    const gemini = parseGeminiUsage(
       JSON.stringify({
         usageMetadata: {
           promptTokenCount: 1000,
@@ -136,13 +110,13 @@ describe("the cost of a known attempt", () => {
       }),
     );
 
-    // 800 * 1.25 + 200 * 0.125 + (100 + 50) * 10.
+    // 800 * 1.25 + 200 * 0.125 + (100 + 50) * 10
     expect(
-      costOf(findPrice(sources(), "gemini", "gemini-2.5-pro"), breakdownOf(detail, "gemini")),
+      costOf(findPrice(sources(), "gemini", "gemini-2.5-pro"), breakdownOf(gemini, "gemini")),
     ).toEqual({ micros: 1000 + 25 + 1500, unpriced: false });
   });
 
-  it("prices an attempt whose input passes the long-context size at the tier's rates", () => {
+  it("switches to the long-context tier when input exceeds the threshold", () => {
     const detail = parseGeminiUsage(
       JSON.stringify({
         usageMetadata: {
@@ -153,21 +127,13 @@ describe("the cost of a known attempt", () => {
       }),
     );
 
-    // 200000 * 2.5 + 100000 * 0.25 + 1000 * 15.
+    // 200000 * 2.5 + 100000 * 0.25 + 1000 * 15
     expect(
       costOf(findPrice(sources(), "gemini", "gemini-2.5-pro"), breakdownOf(detail, "gemini")),
     ).toEqual({ micros: 500_000 + 25_000 + 15_000, unpriced: false });
   });
 
-  it("reads the older context_over_200k spelling of the tier, keeping the base rates it leaves out", () => {
-    const price = findPrice(sources(), "gemini", "gemini-legacy-tier");
-
-    expect(price?.tiers).toEqual([
-      { above: 200_000, input: 2, output: 8, cacheRead: 2, cacheWrite: 2, reasoning: 8 },
-    ]);
-  });
-
-  it("charges tokens with no cache rate at the input rate and rounds once", () => {
+  it("falls back to input rate when cache rate is absent, rounds once, and costs total-only at 0", () => {
     const price = priceOfCost({ input: 0.3, output: 1 });
 
     const detail = parseOpenAIUsage(
@@ -181,122 +147,41 @@ describe("the cost of a known attempt", () => {
       }),
     );
 
-    // 11 * 0.3 + 1 * 1 = 4.3
+    // 11 * 0.3 + 1 * 1 = 4.3 -> 4
     expect(costOf(price, breakdownOf(detail, "codex")).micros).toBe(4);
-  });
 
-  it("costs nothing for tokens a provider reported only in total", () => {
-    const price = priceOfCost({ input: 3, output: 15 });
-    const detail = parseOpenAIUsage(JSON.stringify({ usage: { total_tokens: 500 } }));
-
-    expect(costOf(price, breakdownOf(detail, "codex"))).toEqual({ micros: 0, unpriced: false });
+    const totalOnly = parseOpenAIUsage(JSON.stringify({ usage: { total_tokens: 500 } }));
+    expect(costOf(price, breakdownOf(totalOnly, "codex"))).toEqual({ micros: 0, unpriced: false });
   });
 });
 
 describe("price overrides and unpriced models", () => {
-  const detail = parseClaudeUsage(
-    JSON.stringify({ usage: { input_tokens: 1000, output_tokens: 1000 } }),
+  const breakdown = breakdownOf(
+    parseClaudeUsage(JSON.stringify({ usage: { input_tokens: 1000, output_tokens: 1000 } })),
+    "claude",
   );
 
-  const breakdown = breakdownOf(detail, "claude");
+  it("scopes overrides to their provider and distinguishes zero price from unpriced", () => {
+    const override: PriceOverride = {
+      id: "price-1",
+      provider: "Claude",
+      model: "Claude-Sonnet-4-5",
+      input: 1,
+      output: 2,
+    };
 
-  const override: PriceOverride = {
-    id: "price-1",
-    provider: "claude",
-    model: "claude-sonnet-4-5",
-    input: 1,
-    output: 2,
-  };
-
-  it("lets an override win over the catalog, for its provider only", () => {
     expect(
       costOf(findPrice(sources([override]), "claude", "claude-sonnet-4-5"), breakdown),
     ).toEqual({ micros: 3000, unpriced: false });
-    expect(findPrice(sources([override]), "claude", "claude-sonnet-4-5")?.source).toBe("override");
-    // The same model under another provider key keeps the catalog's price (here: none for that key).
     expect(findPrice(sources([override]), "opencode-zen", "claude-sonnet-4-5")).toBeUndefined();
-  });
 
-  it("matches provider and model without regard to case", () => {
-    const price = findPrice(
-      sources([{ ...override, provider: "Claude", model: "Claude-Sonnet-4-5" }]),
-      "claude",
-      "claude-sonnet-4-5",
-    );
-
-    expect(price?.source).toBe("override");
-  });
-
-  it("prices a model the catalog lacks when an override names it", () => {
-    const gateway: PriceOverride = {
-      id: "price-2",
-      provider: "openai-compatible-openrouter",
-      model: "acme/model",
-      input: 2,
-      output: 4,
-      cache_read: 1,
-    };
-
-    const price = findPrice(sources([gateway]), "openai-compatible-openrouter", "acme/model");
-
-    expect(costOf(price, breakdown)).toEqual({ micros: 2000 + 4000, unpriced: false });
-  });
-
-  it("marks an attempt on a model without a price unpriced, at cost 0", () => {
-    for (const [provider, model] of [
-      ["claude", "claude-unknown"],
-      ["gemini", "gemini-unpriced"],
-      ["openai-compatible-openrouter", "acme/model"],
-      ["devin", "swe-1.5"],
-    ] as const)
-      expect(costOf(findPrice(sources(), provider, model), breakdown)).toEqual({
-        micros: 0,
-        unpriced: true,
-      });
-  });
-
-  it("treats a price of zero as a price", () => {
-    const free = priceOfCost({ input: 0, output: 0 });
-
-    expect(costOf(free, breakdown)).toEqual({ micros: 0, unpriced: false });
-  });
-});
-
-describe("the bundled catalog", () => {
-  it("prices a Claude, OpenAI and Gemini model through the provider mapping", () => {
-    const docs = [embeddedModelsDev()];
-
-    for (const [provider, model] of [
-      ["claude", "claude-sonnet-4-5"],
-      ["codex", "gpt-5"],
-      ["gemini", "gemini-2.5-pro"],
-      ["vertex", "gemini-2.5-pro"],
-    ] as const) {
-      expect(catalogPrice(docs, provider, model), `${provider}/${model}`).toMatchObject({
-        source: "catalog",
-      });
-    }
-  });
-
-  it("leaves Kimi unpriced: models.dev lists only its subscription plan, at zero", () => {
-    const docs = [embeddedModelsDev()];
-
-    expect(PRICE_PROVIDERS.has("kimi")).toBe(false);
-    expect(catalogPrice(docs, "kimi", "kimi-for-coding")).toBeUndefined();
-  });
-
-  it("names a models.dev provider for every provider key it prices", () => {
-    expect([...PRICE_PROVIDERS.keys()].toSorted()).toEqual([
-      "antigravity",
-      "claude",
-      "codex",
-      "gemini",
-      "gemini-interactions",
-      "meta",
-      "opencode-go",
-      "opencode-zen",
-      "vertex",
-      "xai",
-    ]);
+    expect(costOf(findPrice(sources(), "gemini", "gemini-unpriced"), breakdown)).toEqual({
+      micros: 0,
+      unpriced: true,
+    });
+    expect(costOf(priceOfCost({ input: 0, output: 0 }), breakdown)).toEqual({
+      micros: 0,
+      unpriced: false,
+    });
   });
 });

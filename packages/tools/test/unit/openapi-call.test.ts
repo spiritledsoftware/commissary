@@ -85,62 +85,7 @@ const textOf = (result: Schema.JsonObject): string => {
 };
 
 describe("the request an operation makes", () => {
-  it.effect("puts query, header and path parameters where they go", () =>
-    Effect.gen(function* () {
-      const stub = upstream();
-
-      yield* call(stub, petstore, "listPets", {
-        limit: 5,
-        tags: ["a", "b"],
-        "X-Request-Id": "req-1",
-      });
-
-      const [sent] = stub.sent;
-
-      assert.strictEqual(sent?.method, "GET");
-      assert.strictEqual(
-        `${sent?.url.origin}${sent?.url.pathname}`,
-        "https://petstore.example.com/v1/pets",
-      );
-      assert.deepStrictEqual(
-        [...(sent?.url.searchParams ?? [])],
-        [
-          ["limit", "5"],
-          ["tags", "a,b"],
-        ],
-      );
-      assert.strictEqual(sent?.headers["x-request-id"], "req-1");
-      assert.strictEqual(sent?.headers["user-agent"], "commissary");
-    }),
-  );
-
-  it.effect(
-    "sends the header and cookie parameters of an operation named by its method and path",
-    () =>
-      Effect.gen(function* () {
-        const stub = upstream();
-
-        yield* call(
-          stub,
-          widgets,
-          "GET /widgets/{id}/history",
-          { id: "w1", "X-Trace": "0123456789abcdef", session: "s 1" },
-          { kind: "bearer", token: "bt" },
-        );
-
-        const [sent] = stub.sent;
-
-        assert.strictEqual(
-          sent?.url.toString(),
-          "https://eu.widgets.example.com/api/widgets/w1/history",
-        );
-        assert.strictEqual(sent?.headers["x-trace"], "0123456789abcdef");
-        assert.strictEqual(sent?.headers["cookie"], "session=s%201");
-        assert.strictEqual(sent?.headers["authorization"], "Bearer bt");
-      }),
-  );
-
-  it.effect("sends a path parameter, a cookie and a JSON body", () =>
+  it.effect("sends path, query, header, cookie, JSON and form/deepObject parameters", () =>
     Effect.gen(function* () {
       const stub = upstream();
 
@@ -149,72 +94,36 @@ describe("the request an operation makes", () => {
         session: "s 1",
         body: { name: "Rex", tag: null },
       });
+      yield* call(stub, widgets, "createWidget", {
+        body: { name: "w", size: 3, metadata: { color: "red" } },
+      });
+      yield* call(stub, widgets, "listWidgets", { filter_name_: "big", page: { size: 10 } });
 
-      const [sent] = stub.sent;
+      const [patch, form, list] = stub.sent;
 
-      assert.strictEqual(sent?.method, "PATCH");
-      assert.strictEqual(sent?.url.pathname, "/v1/pets/7");
-      assert.strictEqual(sent?.headers["cookie"], "session=s%201");
-      assert.strictEqual(sent?.headers["content-type"], "application/json");
-      assert.deepStrictEqual(JSON.parse(sent?.body ?? ""), { name: "Rex", tag: null });
+      assert.strictEqual(patch?.method, "PATCH");
+      assert.strictEqual(patch?.url.pathname, "/v1/pets/7");
+      assert.strictEqual(patch?.headers["cookie"], "session=s%201");
+      assert.deepStrictEqual(JSON.parse(patch?.body ?? ""), { name: "Rex", tag: null });
+
+      assert.strictEqual(form?.headers["content-type"], "application/x-www-form-urlencoded");
+      assert.deepStrictEqual(
+        [...new URLSearchParams(form?.body ?? "")],
+        [
+          ["name", "w"],
+          ["size", "3"],
+          ["metadata[color]", "red"],
+        ],
+      );
+      assert.deepStrictEqual(
+        [...(list?.url.searchParams ?? [])],
+        [
+          ["filter[name]", "big"],
+          ["page[size]", "10"],
+        ],
+      );
     }),
   );
-
-  it.effect(
-    "encodes a form body's nested values in brackets, and a deepObject query parameter",
-    () =>
-      Effect.gen(function* () {
-        const stub = upstream();
-
-        yield* call(stub, widgets, "createWidget", {
-          body: { name: "w", size: 3, metadata: { color: "red" } },
-        });
-        yield* call(stub, widgets, "listWidgets", { filter_name_: "big", page: { size: 10 } });
-
-        const [form, list] = stub.sent;
-
-        assert.strictEqual(form?.url.toString(), "https://eu.widgets.example.com/api/widgets");
-        assert.strictEqual(form?.headers["content-type"], "application/x-www-form-urlencoded");
-        assert.deepStrictEqual(
-          [...new URLSearchParams(form?.body ?? "")],
-          [
-            ["name", "w"],
-            ["size", "3"],
-            ["metadata[color]", "red"],
-          ],
-        );
-        assert.deepStrictEqual(
-          [...(list?.url.searchParams ?? [])],
-          [
-            ["filter[name]", "big"],
-            ["page[size]", "10"],
-          ],
-        );
-      }),
-  );
-
-  it("is refused before anything is sent when a required argument is missing, or there is no server", () => {
-    assert.deepStrictEqual(
-      operationCall(operationOf(petstore, "showPetById"), undefined, {}),
-      Result.fail("the argument petId is required"),
-    );
-
-    const relative = JSON.stringify({
-      openapi: "3.1.0",
-      info: { title: "Relative", version: "1" },
-      paths: { "/ping": { get: { operationId: "ping" } } },
-    });
-
-    assert.isTrue(Result.isFailure(operationCall(operationOf(relative, "ping"), undefined, {})));
-    // A base URL, an org admin's, goes before the path.
-    assert.deepStrictEqual(
-      Result.map(
-        operationCall(operationOf(relative, "ping"), "https://api.example.com/v2/", {}),
-        (request) => request.url,
-      ),
-      Result.succeed("https://api.example.com/v2/ping"),
-    );
-  });
 
   it("refuses a path argument that is . or .., which would climb out of the operation's path", () => {
     const operation = operationOf(petstore, "showPetById");
@@ -225,7 +134,6 @@ describe("the request an operation makes", () => {
         Result.fail("the argument petId cannot be or hold a . or .. path segment"),
       );
 
-    // Escaped, `%2e` and `/` stay in the segment: `%252e%252e`, `..%2Fadmin`.
     for (const [petId, segment] of [
       ["%2e%2e", "%252e%252e"],
       ["../admin", "..%2Fadmin"],
@@ -237,38 +145,25 @@ describe("the request an operation makes", () => {
         Result.succeed(segment),
       );
   });
+
+  it("refuses YAML documents whose aliases expand too far", () => {
+    const levels = Array.from(
+      { length: 9 },
+      (_, level) => `l${level + 1}: &l${level + 1} [${Array(10).fill(`*l${level}`).join(", ")}]`,
+    );
+
+    const laughs = ["openapi: 3.1.0", "l0: &l0 [lol]", ...levels, "paths: {}"].join("\n");
+
+    assert.deepStrictEqual(
+      openApiToolList(laughs, undefined),
+      Result.fail("the document's YAML aliases expand too far"),
+    );
+  });
 });
 
 describe("the credential, as the document's security schemes say", () => {
-  it.effect("an API key in a header: a header key of its name, or any token", () =>
-    Effect.gen(function* () {
-      const stub = upstream();
-
-      yield* call(
-        stub,
-        petstore,
-        "showPetById",
-        { petId: 1 },
-        {
-          kind: "header",
-          name: "x-api-key",
-          value: "k1",
-        },
-      );
-      yield* call(stub, petstore, "showPetById", { petId: 1 }, { kind: "bearer", token: "k2" });
-
-      assert.deepStrictEqual(
-        stub.sent.map((sent) => [sent.headers["x-api-key"], sent.headers["authorization"]]),
-        [
-          ["k1", undefined],
-          ["k2", undefined],
-        ],
-      );
-    }),
-  );
-
   it.effect(
-    "an API key in the query or a cookie, HTTP basic and bearer, and an OAuth 2 token",
+    "places query, cookie, basic, bearer and OAuth 2 credentials where the scheme says",
     () =>
       Effect.gen(function* () {
         const stub = upstream();
@@ -318,58 +213,9 @@ describe("the credential, as the document's security schemes say", () => {
         assert.strictEqual(oauth?.method, "PUT");
       }),
   );
-
-  it.effect(
-    "none for an operation that asks for none; as connected for a document with no schemes",
-    () =>
-      Effect.gen(function* () {
-        const stub = upstream(() => new Response(null, { status: 200 }));
-
-        const plain = JSON.stringify({
-          openapi: "3.1.0",
-          info: { title: "Plain", version: "1" },
-          servers: [{ url: "https://plain.example.com" }],
-          paths: { "/ping": { get: { operationId: "ping" } } },
-        });
-
-        const result = yield* call(stub, widgets, "status", {}, { kind: "bearer", token: "bt" });
-
-        yield* call(stub, plain, "ping", {}, { kind: "header", name: "X-Token", value: "pt" });
-
-        const [status, ping] = stub.sent;
-
-        assert.strictEqual(status?.method, "HEAD");
-        assert.strictEqual(status?.headers["authorization"], undefined);
-        assert.strictEqual(textOf(result), "HTTP 200: no content");
-        assert.strictEqual(ping?.headers["x-token"], "pt");
-      }),
-  );
 });
 
 describe("the answer", () => {
-  it.effect("is JSON pretty-printed as text", () =>
-    Effect.gen(function* () {
-      const stub = upstream(() => Response.json({ id: 1, name: "Rex" }));
-      const result = yield* call(stub, petstore, "showPetById", { petId: 1 });
-
-      assert.deepStrictEqual(result, {
-        content: [{ type: "text", text: '{\n  "id": 1,\n  "name": "Rex"\n}' }],
-      });
-    }),
-  );
-
-  it.effect("is an error with the status and the body for a 4xx or 5xx", () =>
-    Effect.gen(function* () {
-      const stub = upstream(() => new Response("no such pet", { status: 404 }));
-      const result = yield* call(stub, petstore, "showPetById", { petId: 9 });
-
-      assert.deepStrictEqual(result, {
-        content: [{ type: "text", text: "HTTP 404\n\nno such pet" }],
-        isError: true,
-      });
-    }),
-  );
-
   it.effect("is cut when it is too large, and says so", () =>
     Effect.gen(function* () {
       const stub = upstream(

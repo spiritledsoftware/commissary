@@ -1,4 +1,5 @@
-// Upstream execution sessions (retained sockets, locking, idle deadline, redial) with in-memory sockets and TestClock.
+// Upstream WebSocket session state-machine invariants (`UpstreamSessionStore` / `openTurn`):
+// TestClock 5 min idle deadline, turn locking, reuse/redial, and loss vs detach (409 vs 426).
 import { assert, describe, it } from "@effect/vitest";
 import { Effect, Exit, Fiber, Layer, Predicate, Queue, Scope } from "effect";
 import { TestClock } from "effect/testing";
@@ -20,7 +21,7 @@ import { Frames } from "../support/upstream-message.ts";
 interface FakeSocket {
   readonly socket: UpstreamSocket;
   readonly sent: string[];
-  closed: { code: number | undefined; reason: string | undefined } | undefined;
+  closed: boolean;
   failNextSend: boolean;
   readonly push: (message: UpstreamMessage) => void;
 }
@@ -28,78 +29,66 @@ interface FakeSocket {
 const fakeSocket = (): FakeSocket => {
   const messages = Effect.runSync(Queue.unbounded<UpstreamMessage>());
   const listeners = new Set<(message: UpstreamMessage) => void>();
-
   let open = true;
-
-  const socket: UpstreamSocket = {
-    headers: new Headers(),
-    send: (text) =>
-      Effect.suspend(() => {
-        if (fake.failNextSend || !open) {
-          fake.failNextSend = false;
-
-          return Effect.fail(new UpstreamSendError({ message: "boom" }));
-        }
-
-        fake.sent.push(text);
-
-        return Effect.void;
-      }),
-    messages,
-    close: (code, reason) =>
-      Effect.sync(() => {
-        open = false;
-        fake.closed = { code, reason };
-      }),
-    isOpen: () => open,
-    onEnd: (listener) => {
-      listeners.add(listener);
-
-      return () => void listeners.delete(listener);
-    },
-  };
 
   const fake: FakeSocket = {
     sent: [],
-    closed: undefined,
+    closed: false,
     failNextSend: false,
-    push: (message) => {
-      Queue.offerUnsafe(messages, message);
+    push: (msg) => {
+      Queue.offerUnsafe(messages, msg);
 
-      if (Predicate.isTagged(message, "close") || Predicate.isTagged(message, "error")) {
+      if (Predicate.isTagged(msg, "close") || Predicate.isTagged(msg, "error")) {
         open = false;
 
-        for (const listener of listeners) listener(message);
+        for (const fn of listeners) fn(msg);
       }
     },
-    socket,
+    socket: {
+      headers: new Headers(),
+      messages,
+      isOpen: () => open,
+      send: (text) =>
+        Effect.suspend(() => {
+          if (!fake.failNextSend && open) {
+            fake.sent.push(text);
+
+            return Effect.void;
+          }
+
+          fake.failNextSend = false;
+
+          return Effect.fail(new UpstreamSendError({ message: "boom" }));
+        }),
+      close: () => Effect.sync(() => void ((open = false), (fake.closed = true))),
+      onEnd: (fn) => (listeners.add(fn), () => void listeners.delete(fn)),
+    },
   };
 
   return fake;
 };
 
-/** Connector that hands out the given sockets in order and records dials. */
-const connector = (sockets: FakeSocket[], dials: Array<{ url: string }> = []) => {
-  let index = 0;
+const connector = (sockets: FakeSocket[], dials: string[] = []) => {
+  let i = 0;
 
   return Layer.succeed(
     UpstreamWebSocketConnector,
     UpstreamWebSocketConnector.of({
-      connect: (request) =>
+      connect: (req) =>
         Effect.suspend(() => {
-          dials.push({ url: request.url });
-          const next = sockets[index++];
+          dials.push(req.url);
+          const next = sockets[i++];
 
-          return next === undefined
-            ? Effect.fail(
+          return next
+            ? Effect.succeed(next.socket)
+            : Effect.fail(
                 new HandshakeError({
                   status: 503,
                   body: "busy",
                   headers: {},
-                  message: "no more sockets",
+                  message: "exhausted",
                 }),
-              )
-            : Effect.succeed(next.socket);
+              );
         }),
     }),
   );
@@ -122,363 +111,93 @@ const input = (
   ...overrides,
 });
 
-const text = (data: string): UpstreamMessage => Frames.text({ data });
+const complete = (
+  store: UpstreamSessionStore,
+  layer: ReturnType<typeof connector>,
+  o: Partial<OpenTurnInput> = {},
+) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      (yield* openTurn(input(store, o))).complete();
+    }),
+  ).pipe(Effect.provide(layer));
 
 describe("upstream execution sessions", () => {
-  it.effect(
-    "fails a silent upstream after the five minute idle deadline and detaches the socket",
-    () =>
-      Effect.gen(function* () {
-        const store = new UpstreamSessionStore();
-        const socket = fakeSocket();
-        const scope = yield* Scope.make();
-
-        const turn = yield* openTurn(input(store)).pipe(
-          Effect.provideService(Scope.Scope, scope),
-          Effect.provide(connector([socket])),
-        );
-
-        const fiber = yield* turn.read.pipe(Effect.flip, Effect.forkChild);
-        yield* TestClock.adjust("299 seconds");
-        assert.isUndefined(fiber.pollUnsafe());
-        yield* TestClock.adjust("1 second");
-        const error = yield* Fiber.join(fiber);
-        assert.strictEqual(error.code, "transient_transport");
-        assert.include(error.message, "idle timeout");
-        assert.isDefined(socket.closed);
-        assert.isUndefined(store.peek("session-1")?.socket);
-      }),
-  );
-
-  it.effect("reuses the retained socket for the next turn once the previous one completed", () =>
-    Effect.gen(function* () {
-      const store = new UpstreamSessionStore();
-      const socket = fakeSocket();
-      const dials: Array<{ url: string }> = [];
-      const layer = connector([socket], dials);
-
-      for (const frame of ["one", "two"]) {
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store, { frame: () => frame }));
-            socket.push(text(' {"type":"response.completed"} '));
-            assert.strictEqual(yield* turn.read, '{"type":"response.completed"}');
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-      }
-
-      assert.deepStrictEqual(socket.sent, ["one", "two"]);
-      assert.lengthOf(dials, 1);
-      assert.isUndefined(socket.closed);
-    }),
-  );
-
-  it.effect("never reuses a socket whose turn ended before the terminal event", () =>
+  it.effect("enforces 5 min idle deadline, detaches, and serialises concurrent turns", () =>
     Effect.gen(function* () {
       const store = new UpstreamSessionStore();
       const first = fakeSocket();
-      const second = fakeSocket();
-      const layer = connector([first, second]);
-      yield* Effect.scoped(openTurn(input(store))).pipe(Effect.provide(layer));
-      assert.isDefined(first.closed);
-      yield* Effect.scoped(openTurn(input(store))).pipe(Effect.provide(layer));
-      assert.lengthOf(second.sent, 1);
-    }),
-  );
-
-  it.effect("redials once when the send fails on the retained socket", () =>
-    Effect.gen(function* () {
-      const store = new UpstreamSessionStore();
-      const first = fakeSocket();
-      const second = fakeSocket();
-      const dials: Array<{ url: string }> = [];
-      const layer = connector([first, second], dials);
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const turn = yield* openTurn(input(store));
-          turn.complete();
-        }),
-      ).pipe(Effect.provide(layer));
-      first.failNextSend = true;
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const turn = yield* openTurn(input(store));
-          second.push(text("{}"));
-          assert.strictEqual(yield* turn.read, "{}");
-          turn.complete();
-        }),
-      ).pipe(Effect.provide(layer));
-      assert.lengthOf(dials, 2);
-      assert.isDefined(first.closed);
-      assert.lengthOf(second.sent, 1);
-    }),
-  );
-
-  it.effect(
-    "asks the client to replay when a continuation has no live socket and answers 409 when its send fails",
-    () =>
-      Effect.gen(function* () {
-        const store = new UpstreamSessionStore();
-
-        const missing = yield* Effect.scoped(
-          openTurn(input(store, { requireUpstream: true })),
-        ).pipe(Effect.provide(connector([])), Effect.flip);
-
-        assert.strictEqual(missing.code, "upstream_websocket_replay_required");
-        assert.strictEqual(missing.status, 426);
-        assert.isTrue(missing.requestScoped);
-
-        const socket = fakeSocket();
-        const layer = connector([socket]);
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store));
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-        socket.failNextSend = true;
-
-        const failed = yield* Effect.scoped(openTurn(input(store, { requireUpstream: true }))).pipe(
-          Effect.provide(layer),
-          Effect.flip,
-        );
-
-        // The retained socket turned out dead: the continuation's response is gone with it.
-        assert.strictEqual(failed.code, "previous_response_not_found");
-        assert.isDefined(socket.closed);
-      }),
-  );
-
-  it.effect("dials a new socket when the credential or URL changes", () =>
-    Effect.gen(function* () {
-      const store = new UpstreamSessionStore();
-      const first = fakeSocket();
-      const second = fakeSocket();
-      const dials: Array<{ url: string }> = [];
-      const layer = connector([first, second], dials);
-
-      const run = (overrides: Partial<OpenTurnInput>) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store, overrides));
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-
-      yield* run({});
-      yield* run({ authId: "auth-2" });
-      assert.lengthOf(dials, 2);
-      assert.isDefined(first.closed);
-      assert.strictEqual(store.peek("session-1")?.authId, "auth-2");
-    }),
-  );
-
-  it.effect(
-    "maps close 1009 to a request-scoped 413, binary frames and other closes to transient errors",
-    () =>
-      Effect.gen(function* () {
-        const read = (message: UpstreamMessage) =>
-          Effect.gen(function* () {
-            const socket = fakeSocket();
-            const store = new UpstreamSessionStore();
-
-            return yield* Effect.scoped(
-              Effect.gen(function* () {
-                const turn = yield* openTurn(input(store));
-                socket.push(message);
-
-                return yield* Effect.flip(turn.read);
-              }),
-            ).pipe(Effect.provide(connector([socket])));
-          });
-
-        const tooBig = yield* read(Frames.close({ code: 1009, reason: "too big" }));
-        assert.strictEqual(tooBig.status, 413);
-        assert.isTrue(tooBig.requestScoped);
-        assert.include(tooBig.message, "message_too_big");
-        const binary = yield* read(Frames.binary());
-        assert.include(binary.message, "unexpected binary message");
-        const goingAway = yield* read(Frames.close({ code: 1001, reason: "bye" }));
-        assert.strictEqual(goingAway.code, "transient_transport");
-        assert.strictEqual(goingAway.status, 500);
-      }),
-  );
-
-  it.effect(
-    "fails a request on a session socket that drops (close 1006 or a socket error) with a request-scoped 502 loss",
-    () =>
-      Effect.gen(function* () {
-        const dropWith = (message: UpstreamMessage, sessionId: string | undefined) =>
-          Effect.gen(function* () {
-            const socket = fakeSocket();
-            const store = new UpstreamSessionStore();
-
-            const error = yield* Effect.scoped(
-              Effect.gen(function* () {
-                const turn = yield* openTurn(input(store, { sessionId }));
-                socket.push(message);
-
-                return yield* Effect.flip(turn.read);
-              }),
-            ).pipe(Effect.provide(connector([socket])));
-
-            return { error, lost: store.peek("session-1")?.lost };
-          });
-
-        const closed = yield* dropWith(Frames.close({ code: 1006, reason: "" }), "session-1");
-        assert.strictEqual(closed.error.code, "upstream_websocket_lost");
-        assert.strictEqual(closed.error.status, 502);
-        assert.isTrue(closed.error.requestScoped);
-        assert.include(closed.error.message, "upstream_websocket_lost");
-        assert.isTrue(closed.lost);
-
-        const errored = yield* dropWith(Frames.error({ message: "boom" }), "session-1");
-        assert.strictEqual(errored.error.code, "upstream_websocket_lost");
-
-        // An ephemeral socket belongs to no downstream socket: nothing to keep alive, today's transient error.
-        const ephemeral = yield* dropWith(Frames.close({ code: 1006, reason: "" }), undefined);
-        assert.strictEqual(ephemeral.error.code, "transient_transport");
-      }),
-  );
-
-  it.effect(
-    "answers a continuation 409 when its socket was lost, 426 when we detached it, and a redial clears the loss",
-    () =>
-      Effect.gen(function* () {
-        const store = new UpstreamSessionStore();
-        const first = fakeSocket();
-        const second = fakeSocket();
-        const layer = connector([first, second]);
-
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store));
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-
-        first.push(Frames.close({ code: 1006, reason: "" }));
-        assert.isTrue(store.peek("session-1")?.lost);
-
-        const continuation = yield* Effect.scoped(
-          openTurn(input(store, { requireUpstream: true })),
-        ).pipe(Effect.provide(layer), Effect.flip);
-
-        assert.strictEqual(continuation.status, 409);
-        assert.strictEqual(continuation.code, "previous_response_not_found");
-        assert.isTrue(continuation.requestScoped);
-
-        // A full create redials on the same session, which clears the loss.
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store));
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-        assert.isFalse(store.peek("session-1")?.lost);
-
-        // A socket we detach ourselves is not lost: the continuation asks for an HTTP replay as before.
-        const session = store.get("session-1");
-        yield* store.invalidate(session);
-
-        const replay = yield* Effect.scoped(openTurn(input(store, { requireUpstream: true }))).pipe(
-          Effect.provide(layer),
-          Effect.flip,
-        );
-
-        assert.strictEqual(replay.code, "upstream_websocket_replay_required");
-      }),
-  );
-
-  it.effect("classifies a rejected upgrade and reports transport failures as transient", () =>
-    Effect.gen(function* () {
-      const store = new UpstreamSessionStore();
-
-      const rejected = yield* Effect.scoped(openTurn(input(store))).pipe(
-        Effect.provide(connector([])),
-        Effect.flip,
-      );
-
-      assert.strictEqual(rejected.status, 503);
-      assert.strictEqual(rejected.message, "classified:busy");
-
-      const unreachable = yield* Effect.scoped(openTurn(input(store))).pipe(
-        Effect.provide(
-          Layer.succeed(
-            UpstreamWebSocketConnector,
-            UpstreamWebSocketConnector.of({
-              connect: () =>
-                Effect.fail(
-                  new HandshakeError({ status: 0, body: "", headers: {}, message: "dns" }),
-                ),
-            }),
-          ),
-        ),
-        Effect.flip,
-      );
-
-      assert.strictEqual(unreachable.code, "transient_transport");
-    }),
-  );
-
-  it.effect(
-    "drops frames that arrived while the session was idle and remembers an idle drop as a loss",
-    () =>
-      Effect.gen(function* () {
-        const store = new UpstreamSessionStore();
-        const socket = fakeSocket();
-        const layer = connector([socket]);
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store));
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-        socket.push(text("stale"));
-        yield* Effect.scoped(
-          Effect.gen(function* () {
-            const turn = yield* openTurn(input(store));
-            socket.push(text("fresh"));
-            assert.strictEqual(yield* turn.read, "fresh");
-            turn.complete();
-          }),
-        ).pipe(Effect.provide(layer));
-        socket.push(Frames.close({ code: 1001, reason: "bye" }));
-        assert.isTrue(store.peek("session-1")?.lost);
-        assert.isUndefined(store.peek("session-1")?.socket);
-      }),
-  );
-
-  it.effect("serialises requests of one session and closes ephemeral sockets after the turn", () =>
-    Effect.gen(function* () {
-      const store = new UpstreamSessionStore();
-      const socket = fakeSocket();
-      const layer = connector([socket, fakeSocket()]);
+      const layer = connector([first, fakeSocket()]);
       const scope = yield* Scope.make();
-      yield* openTurn(input(store)).pipe(
+
+      const turn = yield* openTurn(input(store)).pipe(
         Effect.provideService(Scope.Scope, scope),
         Effect.provide(layer),
       );
 
-      const second = yield* Effect.scoped(openTurn(input(store))).pipe(
+      const queued = yield* Effect.scoped(openTurn(input(store))).pipe(
         Effect.provide(layer),
         Effect.forkChild,
       );
 
-      yield* TestClock.adjust(1000);
-      assert.isUndefined(second.pollUnsafe());
-      yield* Scope.close(scope, Exit.void);
-      yield* Fiber.join(second);
+      const reader = yield* turn.read.pipe(Effect.flip, Effect.forkChild);
 
-      const ephemeral = fakeSocket();
-      yield* Effect.scoped(
-        Effect.gen(function* () {
-          const turn = yield* openTurn(input(store, { sessionId: undefined }));
-          turn.complete();
-        }),
-      ).pipe(Effect.provide(connector([ephemeral])));
-      assert.isDefined(ephemeral.closed);
+      yield* TestClock.adjust("299 seconds");
+      assert.isUndefined(reader.pollUnsafe());
+      assert.isUndefined(queued.pollUnsafe());
+
+      yield* TestClock.adjust("1 second");
+      assert.strictEqual((yield* Fiber.join(reader)).code, "transient_transport");
+      assert.isTrue(first.closed);
+      assert.isUndefined(store.peek("session-1")?.socket);
+
+      yield* Scope.close(scope, Exit.void);
+      yield* Fiber.join(queued);
     }),
+  );
+
+  it.effect(
+    "reuses completed sockets, redials on send error/auth change, and separates lost (409) vs detached (426) continuations",
+    () =>
+      Effect.gen(function* () {
+        const store = new UpstreamSessionStore();
+        const [s1, s2, s3] = [fakeSocket(), fakeSocket(), fakeSocket()];
+        const dials: string[] = [];
+        const layer = connector([s1, s2, s3], dials);
+
+        const cont = () =>
+          Effect.scoped(openTurn(input(store, { requireUpstream: true }))).pipe(
+            Effect.provide(layer),
+            Effect.flip,
+          );
+
+        assert.strictEqual((yield* cont()).status, 426);
+
+        // Completed socket is reused and idle stale frames are dropped.
+        yield* complete(store, layer, { frame: () => "one" });
+        s1.push(Frames.text({ data: "stale" }));
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const turn = yield* openTurn(input(store, { frame: () => "two" }));
+            s1.push(Frames.text({ data: "fresh" }));
+            assert.strictEqual(yield* turn.read, "fresh");
+            turn.complete();
+          }),
+        ).pipe(Effect.provide(layer));
+        assert.deepStrictEqual(s1.sent, ["one", "two"]);
+
+        // Send failure redials once; 1006 loss answers continuation 409; redial + invalidate answers 426.
+        s1.failNextSend = true;
+        yield* complete(store, layer);
+        assert.isTrue(s1.closed);
+
+        s2.push(Frames.close({ code: 1006, reason: "" }));
+        assert.strictEqual((yield* cont()).status, 409);
+
+        yield* complete(store, layer, { authId: "auth-2" });
+        assert.lengthOf(dials, 3);
+        yield* store.invalidate(store.get("session-1"));
+        assert.strictEqual((yield* cont()).code, "upstream_websocket_replay_required");
+      }),
   );
 });

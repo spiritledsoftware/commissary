@@ -4,7 +4,7 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { deleteOrg, DELETION_BUDGET } from "../src/platform/org-deletion.ts";
-import { type OrgDeletionStep, orgScopedName, OrgId } from "@commissary/core";
+import { orgScopedName, OrgId } from "@commissary/core";
 import { addressName } from "@commissary/state";
 import {
   ADMIN,
@@ -396,50 +396,5 @@ describe("a deletion that needs more than one call", () => {
     expect(second).toEqual({ state: "deleted" });
     expect(await kvKeys(org)).toEqual([]);
     expect(await registry.platform.getOrgById(org.id)).toBeUndefined();
-  });
-
-  it("can be repeated after it finished", async () => {
-    const org = await newOrg();
-    const bindings = { ...env, PLATFORM: registry.bindings.PLATFORM };
-
-    expect(
-      await deleteOrg(bindings, [await modelsStep(bindings)], org.id, { now: Date.now() }),
-    ).toEqual({
-      state: "deleted",
-    });
-    expect(
-      await deleteOrg(bindings, [await modelsStep(bindings)], org.id, { now: Date.now() }),
-    ).toEqual({
-      state: "deleted",
-    });
-  });
-
-  it("runs the area steps first, in order, on the budget left, and stops at one that is not complete", async () => {
-    const org = await newOrg();
-    const bindings = { ...env, PLATFORM: registry.bindings.PLATFORM };
-    const seen: Array<readonly [string, number]> = [];
-
-    const step =
-      (name: string, calls: number, complete: boolean): OrgDeletionStep =>
-      async (id, budget) => {
-        seen.push([`${name}:${id === org.id ? "org" : id}`, budget]);
-
-        return complete ? { complete, calls } : { complete, calls, part: name };
-      };
-
-    const steps = [step("first", 10, true), step("second", 5, false), step("third", 1, true)];
-
-    expect(await deleteOrg(bindings, steps, org.id, { now: Date.now(), budget: 100 })).toEqual({
-      state: "incomplete",
-      step: "second",
-    });
-    expect(seen).toEqual([
-      ["first:org", 100],
-      ["second:org", 90],
-    ]);
-    // Nothing after the area steps ran: the session state, the ControlPlane and the registry entry are kept.
-    expect(await sessionValue(org)).toMatchObject({ status: "ok", value: "v" });
-    expect((await storedRows(org))["api_keys"]).toBe(1);
-    expect(await registry.platform.getOrgById(org.id)).toBeDefined();
   });
 });

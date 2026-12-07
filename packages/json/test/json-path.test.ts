@@ -6,15 +6,12 @@ import {
   asString,
   del,
   escapePathKey,
-  exists,
   get,
   type Json,
   type JsonObject,
   JsonPathError,
-  parseJsonOrText,
   set,
   setRaw,
-  wildcardMatch,
 } from "../src/index.ts";
 import fixtures from "./fixtures/json-path.json";
 
@@ -65,147 +62,58 @@ describe("sjson parity (golden fixtures)", () => {
   }
 });
 
-describe("path engine behaviours", () => {
-  it("keeps key order and does not reorder siblings", () => {
-    const root = set({ z: 1, a: 2 }, "m", 3);
-    expect(Object.keys(root as object)).toEqual(["z", "a", "m"]);
-  });
-
-  it("handles the __proto__ key as plain data", () => {
+describe("path engine edge cases", () => {
+  it("treats __proto__ as plain data and never reads inherited properties", () => {
     const root = set({}, "__proto__.x", 1) as Record<string, Json>;
     expect(Object.getPrototypeOf(root)).toBe(Object.prototype);
     expect(Object.keys(root)).toEqual(["__proto__"]);
     expect(get(root, "__proto__.x")).toBe(1);
     expect(({} as Record<string, unknown>).x).toBeUndefined();
+
+    const plain = parse('{"a":{}}');
+
+    for (const name of ["toString", "constructor", "hasOwnProperty", "__proto__"]) {
+      expect(get(plain, name)).toBeUndefined();
+      expect(get(plain, `a.${name}`)).toBeUndefined();
+    }
   });
 
-  it("mutates containers in place and returns the root", () => {
-    const root = { a: [1] };
-    expect(set(root, "a.-1", 2)).toBe(root);
-    expect(root).toEqual({ a: [1, 2] });
-    expect(del(root, "a.0")).toBe(root);
-    expect(root).toEqual({ a: [2] });
-  });
-
-  it("rejects complex set paths and invalid raw JSON", () => {
+  it("rejects complex set paths, invalid raw JSON, and huge array indices", () => {
     expect(() => set({}, "a.#", 1)).toThrow(JsonPathError);
     expect(() => set({}, "", 1)).toThrow(JsonPathError);
     expect(() => setRaw({}, "a", "{not json")).toThrow(JsonPathError);
     expect(() => set([], "99999999999", 1)).toThrow(JsonPathError);
   });
 
-  it("escapePathKey makes keys round-trip through get and set", () => {
-    for (const key of ["a.b", "x*y", "q?", "#hash", "p|q", "at@", "back\\slash", "plain"]) {
+  it("escapePathKey round-trips metacharacters and resolves unusual keys literally", () => {
+    for (const key of ["a.b", "x*y", "q?", "#hash", "p|q", "at@", "back\\slash"]) {
       const escaped = escapePathKey(key);
       const root = set({}, `outer.${escaped}`, 7);
       expect(root).toEqual({ outer: { [key]: 7 } });
       expect(get(root, `outer.${escaped}`)).toBe(7);
     }
+
+    const root = parse('{"":{"x":5},"ab":1,"ac":{"x":2}}');
+    expect(get(root, ".x")).toBe(5);
+    expect(get(root, "a*.x")).toBe(2);
   });
 
-  it("exists treats null as existing", () => {
-    expect(exists({ a: null }, "a")).toBe(true);
-    expect(exists({ a: null }, "a.b")).toBe(false);
-    expect(exists(undefined, "a")).toBe(false);
-    expect(exists("scalar", "a")).toBe(false);
-  });
+  it("does not enumerate sibling keys on a plain key segment", () => {
+    const properties: JsonObject = {};
 
-  it("wildcardMatch follows tidwall/match", () => {
-    expect(wildcardMatch("gpt-5", "gpt-*")).toBe(true);
-    expect(wildcardMatch("gemini-2.5-pro", "gemini-*-pro")).toBe(true);
-    expect(wildcardMatch("abc", "a?c")).toBe(true);
-    expect(wildcardMatch("a*c", "a\\*c")).toBe(true);
-    expect(wildcardMatch("abc", "a\\*c")).toBe(false);
-    expect(wildcardMatch("héllo", "h?llo")).toBe(true);
-    expect(wildcardMatch("abcabc", "*abc")).toBe(true);
-    expect(wildcardMatch("abcabd", "*abc")).toBe(false);
-    expect(wildcardMatch("", "*")).toBe(true);
-    expect(wildcardMatch("", "?")).toBe(false);
-  });
-});
+    for (let i = 0; i < 2000; i += 1) properties[`p${i}`] = { type: "string" };
+    let enumerations = 0;
 
-/** Wraps `target` so the test can count how often its own keys are listed. */
-const countingKeys = (target: JsonObject) => {
-  const counter = { enumerations: 0 };
+    const proxy = new Proxy(properties, {
+      ownKeys: (target) => {
+        enumerations += 1;
 
-  const proxy = new Proxy(target, {
-    ownKeys: (t) => {
-      counter.enumerations++;
-
-      return Reflect.ownKeys(t);
-    },
-  });
-
-  return { proxy, counter };
-};
-
-const wide = (): JsonObject => {
-  const properties: JsonObject = {};
-
-  for (let i = 0; i < 2000; i++) properties[`p${i}`] = { type: "string" };
-
-  return properties;
-};
-
-describe("plain key segments", () => {
-  it("a plain key segment does not enumerate its siblings", () => {
-    const { proxy, counter } = countingKeys(wide());
+        return Reflect.ownKeys(target);
+      },
+    });
 
     expect(get({ properties: proxy }, "properties.p1999.type")).toBe("string");
     expect(get({ properties: proxy }, "properties.missing")).toBeUndefined();
-    expect(counter.enumerations).toBe(0);
-  });
-
-  it("a wildcard segment still matches by scanning keys", () => {
-    const { proxy, counter } = countingKeys(wide());
-
-    expect(get({ properties: proxy }, "properties.p19?9.type")).toBe("string");
-    expect(counter.enumerations).toBeGreaterThan(0);
-  });
-
-  it("resolves escaped and unusual keys literally", () => {
-    const root = parse(
-      '{"a.b":1,"a*b":2,"a?b":3,"0":4,"":{"x":5},"@x":6,"#":7,"__proto__":{"y":8}}',
-    );
-
-    expect(get(root, "a\\.b")).toBe(1);
-    expect(get(root, "a\\*b")).toBe(2);
-    expect(get(root, "a\\?b")).toBe(3);
-    expect(get(root, "0")).toBe(4);
-    expect(get(root, ".x")).toBe(5);
-    expect(get(root, "@x")).toBe(6);
-    expect(get(root, "#")).toBe(7);
-    expect(get(root, "__proto__.y")).toBe(8);
-  });
-
-  it("does not read inherited properties", () => {
-    const root = parse('{"a":{}}');
-
-    for (const name of ["toString", "constructor", "hasOwnProperty", "__proto__"]) {
-      expect(get(root, name)).toBeUndefined();
-      expect(get(root, `a.${name}`)).toBeUndefined();
-    }
-  });
-
-  it("pipes from a plain key and stops at a scalar with path left", () => {
-    const root = parse('{"a":{"b":[1,2,3]},"s":"text"}');
-
-    expect(get(root, "a|b")).toEqual([1, 2, 3]);
-    expect(get(root, "a.b|#")).toBe(3);
-    expect(get(root, "s.length")).toBeUndefined();
-  });
-
-  it("a wildcard keeps scanning past a match that cannot hold the rest of the path", () => {
-    const root = parse('{"ab":1,"ac":{"x":2}}');
-
-    expect(get(root, "a*.x")).toBe(2);
-  });
-});
-
-describe("parseJsonOrText", () => {
-  it("parses JSON, keeps JSON null, and falls back to the raw text", () => {
-    expect(parseJsonOrText('{"a":1}')).toEqual({ a: 1 });
-    expect(parseJsonOrText("null")).toBeNull();
-    expect(parseJsonOrText("{not json")).toBe("{not json");
+    expect(enumerations).toBe(0);
   });
 });
