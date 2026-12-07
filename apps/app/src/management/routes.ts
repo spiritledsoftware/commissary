@@ -30,6 +30,7 @@ import { ManagementRoutes as ToolsManagementRoutes } from "@commissary/tools/man
 import { memberRoutes } from "./member-routes.ts";
 import { orgRoutes } from "./org-routes.ts";
 import { peopleRoutes } from "./people-routes.ts";
+import { sessionStateRoutes } from "./session-state-routes.ts";
 import { managementKeyRoutes } from "./management-key-routes.ts";
 import { ssoRoutes } from "./sso-routes.ts";
 import { apiKeyRoutes } from "./api-key-routes.ts";
@@ -46,6 +47,7 @@ import {
 const OrgWideRoutes = HttpRouter.addAll([
   ...orgRoutes,
   ...peopleRoutes,
+  ...sessionStateRoutes,
   ...memberRoutes,
   ...apiKeyRoutes,
   ...spendRoutes,

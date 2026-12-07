@@ -3,6 +3,10 @@
  *
  * Values are split into chunks of 256 Ki UTF-16 units: a SQLite row (and a Durable Object storage value) is limited to
  * 2 MiB while the Go caches allow up to 16 MiB per entry.
+ *
+ * The schema is created lazily on the first write (`put`), never in the constructor: a read-only cache miss on an
+ * unpopulated Durable Object executes no DDL and allocates no SQLite storage, and `SessionState` never re-creates
+ * tables after `deleteAll()`.
  */
 import type { StateRow, StateTable } from "./engine.ts";
 
@@ -22,34 +26,85 @@ interface ChunkRow {
 
 export class SqliteStateTable implements StateTable {
   readonly #sql: SqlStorage;
+  #schemaReady: boolean;
+  /** Whether `session_state_entries` already carries the `size` column (migrated lazily on first write for legacy DOs). */
+  #hasSizeColumn: boolean;
 
   constructor(sql: SqlStorage) {
     this.#sql = sql;
-    sql.exec(
-      `CREATE TABLE IF NOT EXISTS session_state_entries (
-         key TEXT PRIMARY KEY,
-         generation INTEGER NOT NULL,
-         expires_at INTEGER NOT NULL,
-         chunks INTEGER NOT NULL
-       )`,
-    );
-    sql.exec(
-      "CREATE INDEX IF NOT EXISTS session_state_entries_generation ON session_state_entries (generation)",
-    );
-    sql.exec(
-      "CREATE INDEX IF NOT EXISTS session_state_entries_expiry ON session_state_entries (expires_at)",
-    );
-    sql.exec(
-      `CREATE TABLE IF NOT EXISTS session_state_chunks (
-         key TEXT NOT NULL,
-         seq INTEGER NOT NULL,
-         data TEXT NOT NULL,
-         PRIMARY KEY (key, seq)
-       ) WITHOUT ROWID`,
-    );
+    this.#schemaReady =
+      sql.databaseSize > 0 &&
+      sql
+        .exec<{ [column: string]: SqlStorageValue; name: string }>(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'session_state_entries'",
+        )
+        .toArray().length > 0;
+    this.#hasSizeColumn = false;
+  }
+
+  /** True when the SQLite tables already exist on disk (populated instance, or an unpruned legacy empty instance). */
+  hasTables(): boolean {
+    return this.#schemaReady;
+  }
+
+  #ensureSchema(): void {
+    if (!this.#schemaReady) {
+      this.#sql.exec(
+        `CREATE TABLE IF NOT EXISTS session_state_entries (
+           key TEXT PRIMARY KEY,
+           generation INTEGER NOT NULL,
+           expires_at INTEGER NOT NULL,
+           chunks INTEGER NOT NULL,
+           size INTEGER NOT NULL DEFAULT 0
+         )`,
+      );
+      this.#sql.exec(
+        "CREATE INDEX IF NOT EXISTS session_state_entries_generation ON session_state_entries (generation)",
+      );
+      this.#sql.exec(
+        "CREATE INDEX IF NOT EXISTS session_state_entries_expiry ON session_state_entries (expires_at)",
+      );
+      this.#sql.exec(
+        `CREATE TABLE IF NOT EXISTS session_state_chunks (
+           key TEXT NOT NULL,
+           seq INTEGER NOT NULL,
+           data TEXT NOT NULL,
+           PRIMARY KEY (key, seq)
+         ) WITHOUT ROWID`,
+      );
+      this.#schemaReady = true;
+      this.#hasSizeColumn = true;
+
+      return;
+    }
+
+    if (this.#hasSizeColumn) return;
+
+    const columns = this.#sql
+      .exec<{ [column: string]: SqlStorageValue; name: string }>(
+        "PRAGMA table_info(session_state_entries)",
+      )
+      .toArray();
+
+    if (!columns.some((column) => column.name === "size")) {
+      this.#sql.exec(
+        "ALTER TABLE session_state_entries ADD COLUMN size INTEGER NOT NULL DEFAULT 0",
+      );
+      this.#sql.exec(
+        `UPDATE session_state_entries
+         SET size = COALESCE(
+           (SELECT SUM(LENGTH(data)) FROM session_state_chunks WHERE session_state_chunks.key = session_state_entries.key),
+           0
+         )`,
+      );
+    }
+
+    this.#hasSizeColumn = true;
   }
 
   get(key: string): StateRow | undefined {
+    if (!this.#schemaReady) return undefined;
+
     const entry = this.#sql
       .exec<EntryRow>(
         "SELECT generation, expires_at, chunks FROM session_state_entries WHERE key = ?",
@@ -71,6 +126,8 @@ export class SqliteStateTable implements StateTable {
   }
 
   put(key: string, row: StateRow): void {
+    this.#ensureSchema();
+
     const existing = this.#sql
       .exec<EntryRow>(
         "SELECT generation, expires_at, chunks FROM session_state_entries WHERE key = ?",
@@ -93,11 +150,12 @@ export class SqliteStateTable implements StateTable {
       }
 
       this.#sql.exec(
-        "INSERT OR REPLACE INTO session_state_entries (key, generation, expires_at, chunks) VALUES (?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO session_state_entries (key, generation, expires_at, chunks, size) VALUES (?, ?, ?, ?, ?)",
         key,
         row.generation,
         row.expiresAt,
         seq,
+        row.value.length,
       );
 
       return;
@@ -111,11 +169,14 @@ export class SqliteStateTable implements StateTable {
   }
 
   delete(key: string): void {
+    if (!this.#schemaReady) return;
     this.#sql.exec("DELETE FROM session_state_chunks WHERE key = ?", key);
     this.#sql.exec("DELETE FROM session_state_entries WHERE key = ?", key);
   }
 
   count(): number {
+    if (!this.#schemaReady) return 0;
+
     return this.#sql
       .exec<{ [column: string]: SqlStorageValue; n: number }>(
         "SELECT COUNT(*) AS n FROM session_state_entries",
@@ -123,7 +184,26 @@ export class SqliteStateTable implements StateTable {
       .one().n;
   }
 
+  totalChars(): number {
+    if (!this.#schemaReady) return 0;
+
+    if (!this.#hasSizeColumn) {
+      return this.#sql
+        .exec<{ [column: string]: SqlStorageValue; total: number }>(
+          "SELECT COALESCE(SUM(LENGTH(data)), 0) AS total FROM session_state_chunks",
+        )
+        .one().total;
+    }
+
+    return this.#sql
+      .exec<{ [column: string]: SqlStorageValue; total: number }>(
+        "SELECT COALESCE(SUM(size), 0) AS total FROM session_state_entries",
+      )
+      .one().total;
+  }
+
   purgeExpired(now: number): void {
+    if (!this.#schemaReady) return;
     this.#sql.exec(
       "DELETE FROM session_state_chunks WHERE key IN (SELECT key FROM session_state_entries WHERE expires_at <= ?)",
       now,
@@ -132,12 +212,44 @@ export class SqliteStateTable implements StateTable {
   }
 
   evictOldest(count: number): void {
+    if (!this.#schemaReady || count <= 0) return;
     const oldest = "SELECT key FROM session_state_entries ORDER BY generation LIMIT ?";
     this.#sql.exec(`DELETE FROM session_state_chunks WHERE key IN (${oldest})`, count);
     this.#sql.exec(`DELETE FROM session_state_entries WHERE key IN (${oldest})`, count);
   }
 
+  evictToChars(maxChars: number): void {
+    if (!this.#schemaReady) return;
+    this.#ensureSchema();
+
+    const rows = this.#sql
+      .exec<{ [column: string]: SqlStorageValue; size: number }>(
+        "SELECT size FROM session_state_entries ORDER BY generation",
+      )
+      .toArray();
+
+    if (rows.length <= 1) return;
+
+    let total = 0;
+
+    for (const row of rows) total += row.size;
+
+    if (total <= maxChars) return;
+
+    let drop = 0;
+    const maxDrops = rows.length - 1;
+
+    while (drop < maxDrops && total > maxChars) {
+      total -= rows[drop]?.size ?? 0;
+      drop++;
+    }
+
+    if (drop > 0) this.evictOldest(drop);
+  }
+
   nextExpiry(): number | undefined {
+    if (!this.#schemaReady) return undefined;
+
     const row = this.#sql
       .exec<{ [column: string]: SqlStorageValue; next: number | null }>(
         "SELECT MIN(expires_at) AS next FROM session_state_entries",
@@ -148,6 +260,8 @@ export class SqliteStateTable implements StateTable {
   }
 
   maxGeneration(): number {
+    if (!this.#schemaReady) return 0;
+
     const row = this.#sql
       .exec<{ [column: string]: SqlStorageValue; max: number | null }>(
         "SELECT MAX(generation) AS max FROM session_state_entries",

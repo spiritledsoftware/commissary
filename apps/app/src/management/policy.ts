@@ -66,6 +66,9 @@ const ORGS = `${MANAGEMENT_PREFIX}/${ORGS_SEGMENT}`;
 /** The people of Commissary Cloud (`management/people-routes.ts`, whose handlers ask for a platform admin). */
 const PEOPLE = `${MANAGEMENT_PREFIX}/people`;
 
+/** Platform-admin maintenance routes (`management/session-state-routes.ts`). */
+const PLATFORM = `${MANAGEMENT_PREFIX}/platform`;
+
 const withoutTrailingSlash = (path: string): string =>
   path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
 
@@ -93,6 +96,8 @@ export const routeAccess = (
     if (route === ORGS || route.startsWith(`${ORGS}/`)) return "platform";
 
     if (route.startsWith(`${PEOPLE}/`)) return "platform";
+
+    if (route.startsWith(`${PLATFORM}/`)) return "platform";
 
     if (route === "/assets" || route.startsWith("/assets/") || route.startsWith(LEGACY_PANEL_PATH))
       return "platform";

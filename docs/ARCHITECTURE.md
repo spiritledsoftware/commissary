@@ -3327,10 +3327,14 @@ two orgs never share an instance.
   itself (no ABA on stale tokens). The clock is the _caller's_ Effect `Clock`, which is what makes TTL tests deterministic
   (`TestClock`; start it at the real time so the alarm of the Durable Object is not armed in the past).
 - **Engine** (`engine.ts`) is synchronous over a `StateTable`: `SqliteStateTable` in the DO (values chunked into 256 Ki-unit rows
-  because a SQLite row is limited to 2 MiB while the Go caches allow 16 MiB per entry) and `MemoryStateTable` for the in-process
-  backend and unit tests. Expiry is lazy (an expired entry reads as absent) plus an alarm armed at the earliest expiry that
-  deletes expired entries and, when nothing is left, the whole instance storage (`deleteAll`, tables re-created). Bounds: TTL
-  clamp 1 s .. 7 d, value <= 20 Mi units, `maxEntries` per instance (oldest writes evicted, expired purged first).
+  because a SQLite row is limited to 2 MiB while the Go caches allow 16 MiB per entry; schema created lazily on first write so
+  cache-miss reads allocate no storage) and `MemoryStateTable` for the in-process backend and unit tests. Expiry is lazy (an
+  expired entry reads as absent) plus an alarm armed at the earliest expiry that deletes expired entries and, when nothing is
+  left, deletes the alarm and the whole instance storage (`deleteAlarm` + `deleteAll`, without re-creating SQLite tables so
+  Cloudflare reclaims the object). A `run()` whose `delete` or lazy expiry leaves the instance empty cleans it up immediately
+  the same way. Bounds: TTL clamp 1 s .. 7 d, value <= 20 Mi units, total instance values <= 32 Mi units (`MAX_INSTANCE_CHARS`,
+  oldest writes evicted), `maxEntries` per instance (oldest writes evicted, expired purged first). `SessionState.prune(now)`
+  exposes the safe sweep for `POST /v9/management/platform/session-state/prune` and `tools/prune-session-state.ts`.
 - **Client** (`client.ts`): `SessionStateBackend.run(address, ops)`; `durableObjectBackend` (per-request stubs from `StateEnv`,
   never captured), `makeMemoryBackend(now?)` (bounded to 10240 instances) and `resolveBackend()` = the DO when `StateEnv`
   binds `SESSION_STATE`, else the per-isolate memory backend (unit tests, local runs without the binding).
