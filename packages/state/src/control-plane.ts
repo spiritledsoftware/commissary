@@ -48,6 +48,7 @@ import {
 } from "./api-keys/store.ts";
 import type { ToolScope } from "@commissary/contract/api-keys";
 import type { StateObjectEnv } from "./env.ts";
+import { INTERNAL_PART_METHODS, type RpcArgument } from "./stub-proxy.ts";
 import {
   type NewSpendLimit,
   type SpendCredential,
@@ -117,9 +118,7 @@ export const orgOfControlPlane = (id: DurableObjectId): OrgId => {
 export const CONTROL_PLANE_PARTS: unique symbol = Symbol("commissary/state/ControlPlaneParts");
 
 /** An opaque argument or result of a ControlPlane part RPC call: plain structured-cloneable data passed untouched. */
-export interface PartRpcValue {
-  readonly opaque?: never;
-}
+export type PartRpcValue = RpcArgument;
 
 /** A callable method of an area part reached through {@link OrgControlPlane.invokePart}. */
 type PartRpcMethod = (
@@ -134,19 +133,6 @@ interface PartDispatch {
 const isPartDispatch = (
   part: ControlPlanePart | undefined,
 ): part is ControlPlanePart & PartDispatch => part !== undefined;
-
-/** Lifecycle methods the org-wide base calls inside the object only; never reachable over RPC. */
-const INTERNAL_PART_METHODS: ReadonlySet<string> = new Set<keyof ControlPlanePart>([
-  "sealPlaintext",
-  "alarm",
-  "wipe",
-  "memberLeft",
-  "teamDeleted",
-  "teamMembersChanged",
-  "apiKeysDeleted",
-  "privateCredentialsChanged",
-  "spendCredentials",
-]);
 
 /**
  * What the org-wide base needs of an area's ControlPlane part, a plain internal class constructed with the base's

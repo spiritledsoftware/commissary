@@ -8,8 +8,8 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
-import { controlPlaneStub, inObjectPart } from "@commissary/state";
-import { runInControlPlane } from "@commissary/state/testing";
+import { controlPlaneStub } from "@commissary/state";
+import { inObjectPart, runInControlPlane } from "@commissary/state/testing";
 import type { NewSpendLimit } from "@commissary/state/spend";
 import {
   type BrowserSessionNamespace,

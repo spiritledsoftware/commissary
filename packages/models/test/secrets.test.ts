@@ -8,14 +8,8 @@ import { describe, expect, it } from "vite-plus/test";
 import { ControlPlane } from "./worker.ts";
 import type { PickResult } from "../src/credentials/selection/types.ts";
 import { OrgId } from "@commissary/core";
-import {
-  deploymentSecretsKeys,
-  DEV_SECRETS_KEY,
-  inObjectPart,
-  isSealed,
-  openDataKey,
-} from "@commissary/state";
-import { runInControlPlane, storedText } from "@commissary/state/testing";
+import { deploymentSecretsKeys, DEV_SECRETS_KEY, isSealed, openDataKey } from "@commissary/state";
+import { inObjectPart, runInControlPlane, storedText } from "@commissary/state/testing";
 import { orgAuthIndexer } from "../src/management/auth-index.ts";
 import { controlPlane } from "./support/control-plane.ts";
 import {

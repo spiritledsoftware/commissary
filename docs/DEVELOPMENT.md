@@ -162,7 +162,9 @@ its code was updated." The app and the API Worker retry such a call once, on a n
 `packages/state/src/code-update-retry.ts`, applied to the `env` in each `src/index.ts`); a call cut off by the reset
 may have stored its writes before, so it may run twice. ControlPlane part calls (`controlPlaneOf(env, org).models().x()`)
 dispatch as single plain-data `invokePart` RPC calls (no `RpcTarget` stub crosses the boundary), so every part call is
-retried on a fresh stub. So a `callTool`
+retried on a fresh stub; for the expand-then-contract rollout, `composeControlPlane` temporarily keeps a legacy
+`ControlPlane.prototype[name]` `RpcTarget` shim (invisible to TypeScript, removed in the follow-up release) so older
+caller Workers keep answering while `State` deploys ahead of them. So a `callTool`
 retried after a reset may count once more toward the plan's free usage (#241) than the call made: the count and the work
 are not one atomic step across the reset, as a Spend charge is not either.
 
@@ -268,8 +270,8 @@ are not one atomic step across the reset, as a Spend charge is not either.
 - `packages/state` (`@commissary/state`): the org-wide state on Durable Objects (#134, #149). The ControlPlane's org-wide
   base (`src/control-plane.ts`) and its stores (`src/members`, `src/api-keys`, `src/management-keys`, `src/sso`,
   `src/secrets`, the `SessionState` instances), `composeControlPlane` (`src/compose.ts`: the base with the areas' parts,
-  plain internal classes invoked via `invokePart` behind the `controlPlaneStub` / `controlPlaneOf` client proxy,
-  `stub.models().x()`), the Platform registry (`src/platform`), the
+  plain internal classes invoked via `invokePart`) and its client stub proxy (`src/control-plane-stub.ts`:
+  `controlPlaneStub` / `controlPlaneOf`, `stub.models().x()`), the Platform registry (`src/platform`), the
   general-purpose lease store (`src/lease.ts`), `SessionState` (`src/session-state`: class, client, protocol, engine),
   the stub helpers (`controlPlaneOf`, `controlPlaneStub`, `platformOf`, `currentControlPlane`, the management routes' `controlPlane` and
   body readers), the retry on a code-update reset (`retryOnCodeUpdate`) and the one `AuthDirectory` adapter, all behind the one export `.`; `./spend` holds

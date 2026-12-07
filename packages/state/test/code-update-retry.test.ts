@@ -1,6 +1,6 @@
 // A caller's calls to the state Worker are retried once when a deploy of its code resets the Durable Object
-// (`retryOnCodeUpdate`, ADR 0030, #128). The wrapped stubs are checked on the test Worker's real ControlPlane (calls and
-// pipelined part calls answer as the runtime's do) and on fake stubs whose first calls fail as a reset does.
+// (`retryOnCodeUpdate`, ADR 0030, #128). The wrapped stubs are checked on the test Worker's real ControlPlane (direct
+// and `invokePart` part calls answer as the runtime's do) and on fake stubs whose first calls fail as a reset does.
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { OrgId } from "@commissary/core";

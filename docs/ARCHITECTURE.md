@@ -252,9 +252,9 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
     toolkits, their credentials, tool lists, overrides and prices; see "Tools"). Each part is an ordinary internal class
     (not an `RpcTarget`) constructed once per object with the base's in-object view (`OrgCore`: org id, member and team
     lookups, data key, the alarm), creates its own tables, and is invoked through `OrgControlPlane.invokePart(part, method, args)`,
-    a single plain-data RPC call (`rpcCallCount: 1`). `controlPlaneOf` / `controlPlaneStub` wraps the Durable Object stub
+    a single plain-data RPC call (`rpcCallCount: 1`). `controlPlaneOf` / `controlPlaneStub` (`state/control-plane-stub.ts`) wraps the Durable Object stub
     in a lightweight client-side Proxy so callers write `stub.models().pick(…)`, `stub.tools().x(…)` and `stub.billing().admit(…)`
-    without ever returning or leaking an `RpcTarget` stub across the Durable Object boundary. The base imports nothing from Models code (it lives in `@commissary/state`,
+    without ever returning or leaking an `RpcTarget` stub across the Durable Object boundary (while `composeControlPlane` temporarily keeps an untyped legacy `ControlPlane.prototype[name]` `RpcTarget` shim for one release per expand-then-contract). The base imports nothing from Models code (it lives in `@commissary/state`,
     which imports nothing from `apps/`); it tells the part what changed in the org (`ControlPlanePart`: a member left, a team was deleted,
     API keys were deleted, …), calls its `wipe()` from `wipeOrg`, seals its plain-text secrets on the first start, and
     owns the object's one alarm: each part reports its next wake-up, the alarm is set to the earliest and calls the parts

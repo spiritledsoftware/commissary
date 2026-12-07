@@ -8,10 +8,11 @@ import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { OrgId } from "@commissary/core";
-import { controlPlaneOf, inObjectPart } from "@commissary/state";
+import { controlPlaneOf } from "@commissary/state";
 import {
   alarmOf,
   evictControlPlane,
+  inObjectPart,
   ORG_WIDE_TABLES,
   runInControlPlane,
   storedText,

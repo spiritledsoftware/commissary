@@ -17,6 +17,14 @@ export * from "./code-update-retry.ts";
 
 export * from "./compose.ts";
 
+export {
+  type ControlPlaneStub,
+  type ControlPlaneWithParts,
+  type PartAccessors,
+  type PartProxy,
+  controlPlaneStub,
+} from "./control-plane-stub.ts";
+
 export * from "./control-plane.ts";
 
 export * from "./env.ts";

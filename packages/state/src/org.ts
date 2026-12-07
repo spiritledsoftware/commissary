@@ -5,7 +5,7 @@
  * {@link controlPlaneOf} is the only place that turns an org into a ControlPlane stub.
  */
 import type { OrgId } from "@commissary/core";
-import { type ControlPlaneStub, controlPlaneStub } from "./compose.ts";
+import { type ControlPlaneStub, controlPlaneStub } from "./control-plane-stub.ts";
 
 /**
  * The ControlPlane of `org`: its Durable Object is named by the org id and wrapped with {@link controlPlaneStub} so

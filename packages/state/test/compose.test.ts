@@ -9,10 +9,11 @@ import { evictDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { OrgId } from "@commissary/core";
-import { composeControlPlane, controlPlaneOf, inObjectPart } from "../src/index.ts";
+import { composeControlPlane, controlPlaneOf } from "../src/index.ts";
 import {
   alarmOf,
   evictControlPlane,
+  inObjectPart,
   ORG_WIDE_TABLES,
   runInControlPlane,
   tablesOf,
@@ -92,6 +93,28 @@ describe("a ControlPlane composed with area parts", () => {
       await expect(settled(stub.invokePart("dummy", internal, []))).rejects.toThrow(
         `dummy.${internal} is not a ControlPlane part RPC method`,
       );
+  });
+
+  it("answers legacy direct part RPC calls during the expand-then-contract rollout", async () => {
+    const org = freshOrg();
+    const raw = env.CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneOf(env, org);
+
+    interface LegacyRawStub {
+      dummy(): Promise<Disposable & { add(value: string): Promise<number> }>;
+    }
+
+    // SAFETY: simulates an older deployed caller invoking the temporary expand-then-contract `ControlPlane.prototype.dummy`
+    // RpcTarget accessor directly over RPC before the caller rolls over to `invokePart`.
+    const legacy = raw as unknown as LegacyRawStub;
+
+    {
+      using part = await legacy.dummy();
+      expect(await part.add("from-old-caller")).toBe(1);
+    }
+
+    await evictDurableObject(raw);
+    expect(await stub.dummy().list()).toEqual(["from-old-caller"]);
   });
 
   it("keeps each part's tables next to the base's, and they outlive a restart", async () => {

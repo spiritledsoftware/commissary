@@ -6,7 +6,7 @@
  */
 import { Context, Effect, Option } from "effect";
 import { CurrentOrg, GLOBAL_ORG, type OrgId } from "@commissary/core";
-import type { ControlPlaneStub } from "./compose.ts";
+import type { ControlPlaneStub } from "./control-plane-stub.ts";
 import type { StateControlPlane } from "./control-plane.ts";
 import { controlPlaneOf } from "./org.ts";
 import type { Platform } from "./platform/platform.ts";

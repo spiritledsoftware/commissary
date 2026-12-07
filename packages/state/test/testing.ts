@@ -1,7 +1,12 @@
 // `@commissary/state/testing`: helpers for workerd tests (`@cloudflare/vitest-plugin`) of a Durable Object on real
 // SQLite storage, for state's tests and its dependants' (docs/DEVELOPMENT.md, "Tests"). Test files only.
 import { evictDurableObject, runInDurableObject } from "cloudflare:test";
-import { type ControlPlaneStub, unwrapControlPlaneStub } from "../src/index.ts";
+import { type ControlPlaneStub, unwrapControlPlaneStub } from "../src/control-plane-stub.ts";
+import {
+  CONTROL_PLANE_PARTS,
+  type ControlPlaneParts,
+  type OrgControlPlane,
+} from "../src/control-plane.ts";
 
 /**
  * The tables of the ControlPlane's org-wide base, as the ControlPlane named them before it was split into the base and
@@ -133,6 +138,12 @@ export const runInControlPlane = <O extends Rpc.DurableObjectBranded, R>(
   stub: ControlPlaneStub<O> | DurableObjectStub<O>,
   callback: (instance: O, state: DurableObjectState) => R | Promise<R>,
 ): Promise<R> => runInDurableObject(unwrapControlPlaneStub(stub), callback);
+
+/** Reaches an area part inside a ControlPlane Durable Object (`runInControlPlane`); test-only, never over RPC. */
+export const inObjectPart = <P extends ControlPlaneParts, K extends keyof P>(
+  plane: OrgControlPlane<P>,
+  name: K,
+): P[K] => plane[CONTROL_PLANE_PARTS][name];
 
 /** An in-memory Spend book, limits and the micro-USD in a dollar, for tests of the Spend ledger and its callers. */
 export { limit, MemorySpendBook, USD } from "./support/spend.ts";

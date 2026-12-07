@@ -8,8 +8,8 @@ import { type Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 import type { ApprovalRules } from "@commissary/contract/approvals";
-import { controlPlaneStub, inObjectPart } from "@commissary/state";
-import { runInControlPlane } from "@commissary/state/testing";
+import { controlPlaneStub } from "@commissary/state";
+import { inObjectPart, runInControlPlane } from "@commissary/state/testing";
 import type { FormAction, ToolCall } from "../src/control-plane-part.ts";
 import { fakeMcpServer, serveFakeMcpServers } from "./support/mcp-server.ts";
 
