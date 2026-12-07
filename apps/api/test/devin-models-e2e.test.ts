@@ -3,7 +3,9 @@
 // OAuth aliases and exclusions of the `devin` channel name that qualified source. Copilot's are in `copilot-e2e.test.ts`.
 import { env, exports } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 
 const YAML = `
 oauth-model-alias:
@@ -18,21 +20,19 @@ oauth-excluded-models:
 `;
 
 beforeAll(async () => {
-  const controlPlane = env.CONTROL_PLANE.getByName("global");
-  const stored = await withModelsPart(controlPlane, (part) => part.importConfig(YAML, "test"));
+  const models = controlPlaneOf(env, GLOBAL_ORG).models();
+  const stored = await models.importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 
-  const imported = await withModelsPart(controlPlane, (part) =>
-    part.importAuthFile(
-      "devin-a.json",
-      JSON.stringify({
-        type: "devin",
-        api_key: "devin-session-token$devin-a",
-        email: "devin-a@example.com",
-      }),
-      {},
-      FULL_ACCESS,
-    ),
+  const imported = await models.importAuthFile(
+    "devin-a.json",
+    JSON.stringify({
+      type: "devin",
+      api_key: "devin-session-token$devin-a",
+      email: "devin-a@example.com",
+    }),
+    {},
+    FULL_ACCESS,
   );
 
   expect(imported.ok).toBe(true);

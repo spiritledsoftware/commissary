@@ -1,16 +1,14 @@
 // The upgrade to shared and private credentials (ADR 0023): each test starts from the storage a ControlPlane had before
 // ownership (no `owner` columns, no `private_credentials` column, no private key tables), restarts it so its constructor
 // migrates, and checks that everything that existed is shared and still works. A second restart changes nothing.
-import { runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import { GLOBAL_ORG, OrgId } from "@commissary/core";
 import { controlPlane } from "./support/control-plane.ts";
-import { storedText } from "@commissary/state/testing";
+import { runInControlPlane, storedText } from "@commissary/state/testing";
 import { CredentialStore } from "../src/credentials/store.ts";
 import { FULL_ACCESS } from "../src/credentials/ownership.ts";
 import { orgDataKey, restart } from "./support/secrets.ts";
 import { SqliteSessionTable } from "../src/oauth/session-store.ts";
-import { withModelsPart } from "./support/models-part.ts";
 
 const freshOrg = () => OrgId.make(`pre-${crypto.randomUUID().slice(0, 8)}`);
 
@@ -26,7 +24,7 @@ describe("accounts stored before ownership", () => {
     const stub = controlPlane(org);
 
     // Store two accounts, then take the storage back to before the owner column existed.
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInControlPlane(stub, async (instance, state) => {
       await instance.started;
       const store = new CredentialStore(state.storage.sql, await orgDataKey(state, org));
 
@@ -45,11 +43,11 @@ describe("accounts stored before ownership", () => {
     const checkShared = async () => {
       await restart(stub);
 
-      const listed = await withModelsPart(stub, (part) => part.listCredentials(FULL_ACCESS));
+      const listed = await stub.models().listCredentials(FULL_ACCESS);
 
       expect(listed.map((entry) => entry.id).toSorted()).toEqual(["old-a.json", "old-b.json"]);
 
-      await runInDurableObject(stub, (_instance, state) => {
+      await runInControlPlane(stub, (_instance, state) => {
         expect(columns(state, "credentials")).toContain("owner");
         expect(
           state.storage.sql
@@ -61,17 +59,13 @@ describe("accounts stored before ownership", () => {
 
       // Shared means: an org admin manages it in full, a plain member does not see it.
       expect(
-        await withModelsPart(stub, (part) =>
-          part.credentialAccess("old-a.json", { member: "m-1", admin: true }),
-        ),
+        await stub.models().credentialAccess("old-a.json", { member: "m-1", admin: true }),
       ).toEqual({
         access: "full",
         private: false,
       });
       expect(
-        await withModelsPart(stub, (part) =>
-          part.credentialAccess("old-a.json", { member: "m-2", admin: false }),
-        ),
+        await stub.models().credentialAccess("old-a.json", { member: "m-2", admin: false }),
       ).toEqual({
         access: "none",
         private: false,
@@ -87,7 +81,7 @@ describe("OAuth logins stored before ownership", () => {
   it("finish as shared credentials", async () => {
     const stub = controlPlane(freshOrg());
 
-    await runInDurableObject(stub, (_instance, state) => {
+    await runInControlPlane(stub, (_instance, state) => {
       const sql = state.storage.sql;
       sql.exec("DROP TABLE oauth_sessions");
       sql.exec(
@@ -118,7 +112,7 @@ describe("the org setting for private credentials", () => {
     // The membership row as it was before the setting: no column (nor the later private toolkits one).
     const stub = controlPlane(org);
 
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInControlPlane(stub, async (instance, state) => {
       await instance.started;
       state.storage.sql.exec("ALTER TABLE membership DROP COLUMN private_credentials");
       state.storage.sql.exec("ALTER TABLE membership DROP COLUMN private_toolkits");
@@ -175,7 +169,7 @@ describe("private provider keys", () => {
     const org = freshOrg();
     const stub = controlPlane(org);
 
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInControlPlane(stub, async (instance, state) => {
       await instance.started;
       state.storage.sql.exec("DROP TABLE private_key_groups");
       state.storage.sql.exec("DROP TABLE private_key_changes");
@@ -185,19 +179,17 @@ describe("private provider keys", () => {
 
     await stub.setMembershipSettings({ privateCredentials: true });
 
-    const written = await withModelsPart(stub, (part) =>
-      part.writePrivateKeyGroup(
-        {
-          family: "claude",
-          revision: 0,
-          group: {
-            "base-url": "https://api.example.test/v1",
-            keys: [{ "api-key": "sk-ant-secret-private-key" }],
-          },
+    const written = await stub.models().writePrivateKeyGroup(
+      {
+        family: "claude",
+        revision: 0,
+        group: {
+          "base-url": "https://api.example.test/v1",
+          keys: [{ "api-key": "sk-ant-secret-private-key" }],
         },
-        "member-1",
-        { member: "member-1", admin: false },
-      ),
+      },
+      "member-1",
+      { member: "member-1", admin: false },
     );
 
     expect(written.ok).toBe(true);

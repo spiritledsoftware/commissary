@@ -7,6 +7,7 @@ import { image, noul, TypeSafeClient } from "@typesafe-ai/sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { mintApiKey } from "@commissary/auth";
 import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { resetUsageDb } from "@commissary/models/testing";
 import { addMember, issueKey } from "./support/client.ts";
 
@@ -122,7 +123,7 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const stored = await env.CONTROL_PLANE.getByName("global").models().importConfig(YAML, "test");
+  const stored = await controlPlaneOf(env, GLOBAL_ORG).models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
   apiKey = (await issueKey(GLOBAL_ORG, await addMember(GLOBAL_ORG, "sdk@example.com", "admin")))
     .key;

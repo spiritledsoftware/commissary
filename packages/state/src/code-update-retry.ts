@@ -5,17 +5,16 @@
  * bindings so that every call through them is sent once more, on a new stub, when it fails that way; any other failure,
  * and a second reset, reaches the caller unchanged.
  *
- * A wrapped stub behaves as the runtime's: a call is sent when it is made, and a pipelined call
- * (`stub.models().pick(…)`) is still one round trip. The retry replays the whole chain on a new stub, which the wrapped
- * stub then keeps for its later calls, because a stub that threw may stay broken (Cloudflare's "Error handling" guide).
- * A stub's `id`, `name`, `fetch` and `connect` and the members every object has (`toString`, `toJSON`, …) are the
- * runtime's own, never retried: a request body is read once.
+ * A wrapped stub behaves as the runtime's: a call is sent when it is made, and a ControlPlane part call
+ * (`controlPlaneOf(env, org).models().pick(…)`) sends one `invokePart` RPC call (plain data, no `RpcTarget` stub).
+ * The retry replays the call (or any chained RPC call) on a new stub, which the wrapped stub then keeps for its later
+ * calls, because a stub that threw may stay broken (Cloudflare's "Error handling" guide). A stub's `id`, `name`,
+ * `fetch` and `connect` and the members every object has (`toString`, `toJSON`, …) are the runtime's own, never
+ * retried: a request body is read once.
  *
- * Limits: a call result that was awaited is the runtime's own (`await stub.models()` answers the runtime's stub of the
- * part, whose calls are not retried: call through the chain instead, as every caller does); and the replay sends the
- * same arguments again, so an argument that can be sent once only (a stream) fails the retry. A call the reset cut off
- * may already have stored what it wrote, and the retry sends it again all the same: resets happen only while the state
- * Worker deploys, and #128 chose one retry over failing every call in flight.
+ * Limits: the replay sends the same arguments again, so an argument that can be sent once only (a stream) fails the
+ * retry. A call the reset cut off may already have stored what it wrote, and the retry sends it again all the same:
+ * resets happen only while the state Worker deploys, and #128 chose one retry over failing every call in flight.
  */
 import type { StateBindings } from "./env.ts";
 

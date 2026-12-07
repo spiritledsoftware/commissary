@@ -2,7 +2,9 @@
 // (`exports.default.fetch`) with the real ControlPlane; only the Meta upstream is mocked, through the global `fetch`.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 
 interface Call {
   readonly method: string;
@@ -35,7 +37,7 @@ api-keys:
         - name: muse-spark-1.3
 `;
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 const metaCredentials = async () =>
   (await controlPlane().models().listCredentials(FULL_ACCESS)).filter(
@@ -72,7 +74,7 @@ beforeAll(async () => {
     return upstream(call);
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) => part.importConfig(YAML, "test"));
+  const stored = await controlPlane().models().importConfig(YAML, "test");
 
   expect(stored.ok).toBe(true);
 });
@@ -202,9 +204,7 @@ describe("Muse Code relay through the client API", () => {
 
   // Last: it replaces the configured keys with one DCA auth file.
   it("refreshes a credential once after a 401 and relays the retried answer", async () => {
-    const cleared = await withModelsPart(controlPlane(), (part) =>
-      part.importConfig("api-keys: {}\n", "test"),
-    );
+    const cleared = await controlPlane().models().importConfig("api-keys: {}\n", "test");
 
     expect(cleared.ok).toBe(true);
 

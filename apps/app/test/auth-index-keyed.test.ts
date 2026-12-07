@@ -7,6 +7,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { Layer, Logger, References } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf, inObjectPart } from "@commissary/state";
 import { TraceLayer } from "@commissary/models/api";
 import { ControlPlane } from "./worker.ts";
 import { claudeFile, makeHarness } from "./support/management.ts";
@@ -98,7 +100,9 @@ api-keys:
         });
 
         await refused.started;
-        expect(() => refused.models().providerKeysView(FULL_ACCESS)).toThrow(AuthIndexKeyError);
+        expect(() => inObjectPart(refused, "models").providerKeysView(FULL_ACCESS)).toThrow(
+          AuthIndexKeyError,
+        );
       });
 
       for (const path of [
@@ -174,7 +178,7 @@ const ANTHROPIC = {
 
 const realFetch = globalThis.fetch;
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 const call = async (path: string, init?: RequestInit) =>
   await exports.default.fetch(new Request(`http://localhost${path}`, init));

@@ -6,6 +6,7 @@
  */
 import { Context, Effect, Option } from "effect";
 import { CurrentOrg, GLOBAL_ORG, type OrgId } from "@commissary/core";
+import type { ControlPlaneStub } from "./compose.ts";
 import type { StateControlPlane } from "./control-plane.ts";
 import { controlPlaneOf } from "./org.ts";
 import type { Platform } from "./platform/platform.ts";
@@ -50,8 +51,6 @@ export interface StateObjectEnv extends StateBindings {
 export class StateEnv extends Context.Service<StateEnv, StateBindings>()(
   "commissary/state/StateEnv",
 ) {}
-
-export type ControlPlaneStub = DurableObjectStub<StateControlPlane>;
 
 /** The ControlPlane of the current org (`controlPlaneOf`). */
 export const currentControlPlane: Effect.Effect<ControlPlaneStub, never, StateEnv | CurrentOrg> =

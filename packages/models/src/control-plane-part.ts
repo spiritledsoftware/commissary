@@ -1,4 +1,3 @@
-import { RpcTarget } from "cloudflare:workers";
 import { Effect, Schema } from "effect";
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import {
@@ -321,17 +320,18 @@ export interface ModelsPartEnv extends AuthIndexKeyEnv {
 /**
  * The Models part of an org's ControlPlane (#134 "How an area's ControlPlane part works", #148): the single writer for
  * the org's config, credentials, cooldown state and refresh scheduling, grants, Spend limits, quota reports, reset grants
- * and provider OAuth logins (see docs/ARCHITECTURE.md). An `RpcTarget` the composed `ControlPlane` constructs once per
- * object (`new ModelsPart(ctx, env, core)`); callers reach it as `stub.models().x(…)`, one pipelined round trip.
+ * and provider OAuth logins (see docs/ARCHITECTURE.md). A plain internal class the composed `ControlPlane` constructs
+ * once per object (`new ModelsPart(ctx, env, core)`); callers reach it as `stub.models().x(…)` through the client-side
+ * stub wrapper (`controlPlaneOf` / `controlPlaneStub`), which dispatches one plain-data `invokePart` RPC call.
  *
  * Its stored secrets (auth files, config entries, private key groups) are sealed with the org's data key, which the
  * org-wide base opens when the object starts (`core.secrets`; `sealPlaintext` seals what was stored in plain text).
  *
  * Implements the config store, the credential store/selection (`pick`, `report`, credential management) and OAuth
- * token refresh (`alarm`, `refreshNow`, `ensureFresh`, `sweepRefresh`; see `refresh/manager.ts`). Methods are exposed
- * to the Worker through JS RPC and exchange plain data only.
+ * token refresh (`alarm`, `refreshNow`, `ensureFresh`, `sweepRefresh`; see `refresh/manager.ts`). Methods are invoked
+ * through JS RPC (`invokePart`) and exchange plain data only.
  */
-export class ModelsPart extends RpcTarget implements ControlPlanePart {
+export class ModelsPart implements ControlPlanePart {
   readonly #ctx: DurableObjectState;
   /** The org-wide ControlPlane: the org, its members and teams, its data key and the one alarm. */
   readonly #core: OrgCore;
@@ -370,7 +370,6 @@ export class ModelsPart extends RpcTarget implements ControlPlanePart {
   #configView: ConfigView | undefined;
 
   constructor(ctx: DurableObjectState, env: ModelsPartEnv, core: OrgCore) {
-    super();
     this.#ctx = ctx;
     this.#core = core;
     this.#org = core.org;

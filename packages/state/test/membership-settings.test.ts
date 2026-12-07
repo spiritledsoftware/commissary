@@ -1,11 +1,11 @@
 // The org's membership settings for private toolkits (#198, ADR 0038), apart from the one for private credentials but
 // with its defaults: on for `global`, off for a new org, and, for an org from before the setting, what private
 // credentials were (so the private toolkits it served stay served). Reached through the ControlPlane's storage and a restart (`evictDurableObject`).
-import { evictDurableObject, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { GLOBAL_ORG, OrgId } from "@commissary/core";
 import { controlPlaneOf } from "../src/index.ts";
+import { evictControlPlane, runInControlPlane } from "./testing.ts";
 
 const freshOrg = () => OrgId.make(`settings-${crypto.randomUUID().slice(0, 8)}`);
 
@@ -28,12 +28,12 @@ describe("the private toolkits setting", () => {
       await stub.setMembershipSettings({ privateCredentials });
 
       // The membership row as it was before the setting: no column.
-      await runInDurableObject(stub, async (instance, state) => {
+      await runInControlPlane(stub, async (instance, state) => {
         await instance.started;
         state.storage.sql.exec("ALTER TABLE membership DROP COLUMN private_toolkits");
       });
 
-      await evictDurableObject(stub);
+      await evictControlPlane(stub);
 
       expect(await stub.membershipSettings()).toMatchObject({
         privateCredentials,
@@ -41,7 +41,7 @@ describe("the private toolkits setting", () => {
       });
 
       await stub.setMembershipSettings({ privateToolkits: !privateCredentials });
-      await evictDurableObject(stub);
+      await evictControlPlane(stub);
 
       expect(await stub.membershipSettings()).toMatchObject({
         privateCredentials,
@@ -58,21 +58,21 @@ describe("the retired private agents setting", () => {
 
     await stub.setMembershipSettings({ privateToolkits: true });
 
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInControlPlane(stub, async (instance, state) => {
       await instance.started;
       state.storage.sql.exec(
         "ALTER TABLE membership ADD COLUMN private_agents INTEGER NOT NULL DEFAULT 0",
       );
     });
 
-    await evictDurableObject(stub);
+    await evictControlPlane(stub);
 
     const settings = await stub.membershipSettings();
 
     expect(settings).toMatchObject({ privateToolkits: true });
     expect(settings).not.toHaveProperty("privateAgents");
 
-    await runInDurableObject(stub, (_instance, state) => {
+    await runInControlPlane(stub, (_instance, state) => {
       const columns = state.storage.sql
         .exec<{ name: string }>("PRAGMA table_info(membership)")
         .toArray()

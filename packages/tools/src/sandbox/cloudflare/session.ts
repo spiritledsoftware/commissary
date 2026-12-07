@@ -53,7 +53,7 @@ import {
   type OutboundPolicy,
 } from "@commissary/core";
 import { controlPlaneOf } from "@commissary/state";
-import type { ToolsControlPlane } from "../../env.ts";
+import type { ToolsControlPlane, ToolsControlPlaneStub } from "../../env.ts";
 import { insertSessionRecord, type SessionRecord } from "../../usage/record.ts";
 import {
   forgottenUnsettled,
@@ -343,7 +343,7 @@ export class SandboxSession extends DurableObject<SandboxSessionEnv> {
   /**
    * The ControlPlane of the session's org, which hears of its alarm's closes (#224; a test's subclass reaches its own).
    */
-  protected controlPlane(org: string): DurableObjectStub<ToolsControlPlane> {
+  protected controlPlane(org: string): ToolsControlPlaneStub {
     // SAFETY: a session's org is the org id of the ControlPlane whose Tools part opened it.
     return controlPlaneOf(this.env, org as OrgId);
   }

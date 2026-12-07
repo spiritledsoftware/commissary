@@ -10,7 +10,7 @@ import type { AccessIdentity, Principal } from "@commissary/auth";
 import { AccessPrincipal } from "@commissary/auth";
 import { BillingView } from "@commissary/contract/billing";
 import { CurrentOrg, newOrgId, type OrgId } from "@commissary/core";
-import { platformOf } from "@commissary/state";
+import { controlPlaneOf, platformOf } from "@commissary/state";
 import { type BillingBindings, BillingEnv } from "../src/api.ts";
 import { BillingRoutes } from "../src/management.ts";
 import type { BillingProvider } from "../src/provider.ts";
@@ -87,7 +87,7 @@ const view = async (response: Response) =>
 
 /** Marks the org's subscription active, as Polar's webhook would. */
 const activate = async (org: OrgId, subscriptionId = "sub_1", customerId = "cus_1") =>
-  await env.CONTROL_PLANE.getByName(org)
+  await controlPlaneOf(env, org)
     .billing()
     .applySubscription({
       status: "active",
@@ -136,7 +136,7 @@ describe("GET /billing", () => {
     fake.state.paymentMethod = true;
     await activate(org);
     await seedRequestsUsed(env, org, Date.now(), 25_300);
-    await env.CONTROL_PLANE.getByName(org).billing().applySubscription({
+    await controlPlaneOf(env, org).billing().applySubscription({
       status: "past_due",
       subscriptionId: "sub_1",
       customerId: "cus_1",
@@ -217,7 +217,7 @@ describe("GET /billing's notices", () => {
     const fake = fakeBillingProvider();
 
     await activate(org);
-    await env.CONTROL_PLANE.getByName(org).billing().applySubscription({
+    await controlPlaneOf(env, org).billing().applySubscription({
       status: "past_due",
       subscriptionId: "sub_1",
       customerId: "cus_1",
@@ -241,7 +241,7 @@ describe("PATCH /billing", () => {
 
   /** Whether the org's Billing part would count a request now (no isolate cache: `test/meter.test.ts` has that). */
   const admitted = async (org: OrgId) =>
-    (await env.CONTROL_PLANE.getByName(org).billing().admit(Date.now())).ok;
+    (await controlPlaneOf(env, org).billing().admit(Date.now())).ok;
 
   it("sets and removes the billing cap in dollars, which the org's Billing part applies to its next request", async () => {
     const org = newOrgId();
@@ -319,7 +319,7 @@ describe("POST /billing/checkout", () => {
       returnUrl: `https://app.example.com/o/${slug}/billing`,
     });
     // The org stays on Free until Polar reports the subscription active.
-    expect(await env.CONTROL_PLANE.getByName(id).billing().plan()).toBe("free");
+    expect(await controlPlaneOf(env, id).billing().plan()).toBe("free");
   });
 
   it("is refused for an org on Pay as you go, for a token, and when the email bills another org", async () => {
@@ -436,7 +436,7 @@ describe("POST /billing/plan", () => {
       "hasPaymentMethod",
     ]);
     // Its data stays.
-    expect((await env.CONTROL_PLANE.getByName(org).billing().usage(Date.now())).used.requests).toBe(
+    expect((await controlPlaneOf(env, org).billing().usage(Date.now())).used.requests).toBe(
       FREE_USAGE.requests + 42,
     );
   });
@@ -457,7 +457,7 @@ describe("POST /billing/plan", () => {
     });
 
     expect(response.status).toBe(502);
-    expect(await env.CONTROL_PLANE.getByName(org).billing().plan()).toBe("payg");
+    expect(await controlPlaneOf(env, org).billing().plan()).toBe("payg");
   });
 
   it("takes only Free: upgrading goes through checkout", async () => {
@@ -569,7 +569,7 @@ describe("what platform admins set for an org", () => {
       computers: { plan: 3, raised: null },
       request_rate: { plan: 600, raised: 1200 },
     });
-    expect(await env.CONTROL_PLANE.getByName(org).billing().ceilings()).toEqual({
+    expect(await controlPlaneOf(env, org).billing().ceilings()).toEqual({
       browserSessions: 10,
       computers: 3,
       requestRate: 1200,
@@ -592,13 +592,13 @@ describe("what platform admins set for an org", () => {
   it("shows Free's ceilings for a past-due Pay as you go org, which is held to Free's limits", async () => {
     const org = newOrgId();
 
-    await env.CONTROL_PLANE.getByName(org).billing().applySubscription({
+    await controlPlaneOf(env, org).billing().applySubscription({
       status: "past_due",
       subscriptionId: "sub_1",
       customerId: "cus_1",
       changedAt: Date.now(),
     });
-    await env.CONTROL_PLANE.getByName(org).billing().raiseCeilings({ requestRate: 1200 });
+    await controlPlaneOf(env, org).billing().raiseCeilings({ requestRate: 1200 });
 
     const shown = await view(await call({ ...admin, org }));
 
@@ -658,7 +658,7 @@ describe("what platform admins set for an org", () => {
     expect(await unbilled.json()).toEqual(
       expect.objectContaining({ error: "platform_admin_required" }),
     );
-    expect(await env.CONTROL_PLANE.getByName(org).billing().usage(Date.now())).toEqual(
+    expect(await controlPlaneOf(env, org).billing().usage(Date.now())).toEqual(
       expect.objectContaining({ plan: "free", unbilled: false }),
     );
   });
@@ -667,7 +667,7 @@ describe("what platform admins set for an org", () => {
     const { id } = await registeredOrg();
     const fake = fakeBillingProvider();
 
-    await env.CONTROL_PLANE.getByName(id).billing().setUnbilled(true);
+    await controlPlaneOf(env, id).billing().setUnbilled(true);
 
     for (const path of ["/billing/checkout", "/billing/plan"]) {
       const response = await call({

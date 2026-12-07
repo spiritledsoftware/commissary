@@ -5,6 +5,7 @@ import { env } from "cloudflare:workers";
 import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
 import { afterAll, describe, expect, it } from "vite-plus/test";
+import { controlPlaneStub } from "@commissary/state";
 import { ConfigReader } from "../src/config/reader.ts";
 import { behindClientGate } from "./support/client-gate.ts";
 import { requestContext } from "./support/context.ts";
@@ -253,7 +254,7 @@ describe("model routes with the real ControlPlane", () => {
   );
 
   it("lists models of imported credentials (prefix, plan tier, exclusions) and hides disabled ones", async () => {
-    const stub = env.CONTROL_PLANE.getByName("global");
+    const stub = controlPlaneStub(env.CONTROL_PLANE.getByName("global"));
     await stub.models().importConfig(
       `
 oauth:

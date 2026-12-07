@@ -5,7 +5,13 @@
  */
 import { Context, Data, Effect } from "effect";
 import { type OrgId, type Reply, CurrentOrg } from "@commissary/core";
-import { callControlPlane, controlPlaneOf, type StateBindings } from "@commissary/state";
+import {
+  callControlPlane,
+  controlPlaneOf,
+  type ControlPlaneStub,
+  type ControlPlaneWithParts,
+  type StateBindings,
+} from "@commissary/state";
 import type { BillingPart } from "./part.ts";
 
 /** The methods of the Billing part Billing calls. */
@@ -28,14 +34,14 @@ type BillingPartMethod =
   | "admitRate";
 
 /** The Billing part of an org's ControlPlane as Billing sees it: the methods it calls. */
-export type BillingControlPlanePart = Pick<BillingPart, BillingPartMethod> & Rpc.RpcTargetBranded;
+export type BillingControlPlanePart = Pick<BillingPart, BillingPartMethod>;
 
-/** Billing's view of an org's ControlPlane: its part, reached in one pipelined round trip (`stub.billing().x(…)`). */
-export interface BillingControlPlane extends Rpc.DurableObjectBranded {
-  billing(): BillingControlPlanePart;
-}
+/** Billing's view of an org's ControlPlane: its part, reached in one plain-data `invokePart` round trip (`stub.billing().x(…)`). */
+export interface BillingControlPlane extends ControlPlaneWithParts<{
+  readonly billing: BillingControlPlanePart;
+}> {}
 
-export type BillingControlPlaneStub = DurableObjectStub<BillingControlPlane>;
+export type BillingControlPlaneStub = ControlPlaneStub<BillingControlPlane>;
 
 /**
  * The Workers rate-limiting binding as Billing calls it (`rate-limit.ts`); structural, so Billing needs no Workers
@@ -79,7 +85,7 @@ export class BillingEnv extends Context.Service<BillingEnv, BillingBindings>()(
   "commissary/billing/BillingEnv",
 ) {}
 
-/** The Billing part of `org`'s ControlPlane, reached in one pipelined round trip. */
+/** The Billing part of `org`'s ControlPlane, reached in one plain-data `invokePart` round trip per call. */
 export const billingPartOf = (env: BillingBindings, org: OrgId) =>
   controlPlaneOf(env, org).billing();
 

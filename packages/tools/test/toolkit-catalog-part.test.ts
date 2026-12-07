@@ -4,6 +4,7 @@
 // OAuth app of its own, and only a toolkit added from that service's entry does.
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
+import { controlPlaneStub } from "@commissary/state";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { SIGN_IN_CALLBACK_PATH } from "../src/oauth/urls.ts";
 import {
@@ -28,7 +29,7 @@ const CALLBACK = `https://app.example.com${SIGN_IN_CALLBACK_PATH}`;
 type Namespace = typeof env.CONTROL_PLANE | typeof env.CLOUD_CONTROL_PLANE;
 
 const plane = (namespace: Namespace = env.CONTROL_PLANE) =>
-  namespace.getByName(crypto.randomUUID());
+  controlPlaneStub(namespace.getByName(crypto.randomUUID()));
 
 type Stub = ReturnType<typeof plane>;
 

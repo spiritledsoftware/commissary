@@ -2,10 +2,12 @@
 // picker and `markResult`; only the gateway is mocked, through the global `fetch`. The key over its limit is cooled as a
 // whole until the window resets (Retry-After), so later requests go to the other key without asking the first again,
 // on a chat model and on a Messages model (whose key travels as `x-api-key`).
-import { evictDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
+import { evictControlPlane } from "@commissary/state/testing";
 
 const LIMITED_KEY = "sk-go-limited-0001";
 
@@ -92,7 +94,7 @@ const claude = () =>
     }),
   );
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 interface Account {
   readonly account?: string;
@@ -111,9 +113,9 @@ interface Account {
  */
 const accountOf = async (key: string): Promise<Account | undefined> => {
   // SAFETY: the credential list contract (`@commissary/contract/credentials` CredentialEntry).
-  const files = (await withModelsPart(controlPlane(), (part) =>
-    part.listCredentialEntries(FULL_ACCESS),
-  )) as unknown as ReadonlyArray<Account>;
+  const files = (await controlPlane()
+    .models()
+    .listCredentialEntries(FULL_ACCESS)) as unknown as ReadonlyArray<Account>;
 
   return files.find((file) => file.account?.endsWith(key.slice(-4)) === true);
 };
@@ -140,7 +142,7 @@ beforeAll(async () => {
     return Response.json(key === MESSAGES_SPARE_KEY ? MESSAGE : COMPLETION);
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) => part.importConfig(YAML, "test"));
+  const stored = await controlPlane().models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 
@@ -175,7 +177,7 @@ describe("OpenCode Go usage limit through the ControlPlane", () => {
   });
 
   it("keeps the cooldown across a ControlPlane eviction", async () => {
-    await evictDurableObject(controlPlane());
+    await evictControlPlane(controlPlane());
     calls.length = 0;
 
     const response = await chat();

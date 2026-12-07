@@ -6,6 +6,7 @@ import { env } from "cloudflare:workers";
 import { afterAll, describe, expect, it } from "vite-plus/test";
 import { Schema } from "effect";
 import { EndedSandboxSession, SandboxSessionsList } from "@commissary/contract/sandbox-sessions";
+import { controlPlaneOf } from "@commissary/state";
 import { ADMIN, isolatedPlatform, jsonInit, makeHarness, token } from "./support/management.ts";
 
 const registry = isolatedPlatform();
@@ -48,7 +49,7 @@ const newOrg = async () => {
 
   if (found === undefined) throw new Error("the org is not registered");
 
-  const granted = await env.CONTROL_PLANE.getByName(found.id)
+  const granted = await controlPlaneOf(env, found.id)
     .tools()
     .writeGrant(
       {
@@ -62,7 +63,7 @@ const newOrg = async () => {
 
   /** Opens a sandbox session as `who`, on the org's ControlPlane; its id. */
   const open = async (who: Person): Promise<string> => {
-    const opened = await env.CONTROL_PLANE.getByName(found.id)
+    const opened = await controlPlaneOf(env, found.id)
       .tools()
       .callTool(
         { member: who.id, admin: false },

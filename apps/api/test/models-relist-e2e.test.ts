@@ -7,7 +7,9 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 import { makeWebHandler } from "../src/http/app.ts";
 import { requestContext } from "../src/worker-env.ts";
 
@@ -40,7 +42,7 @@ const realFetch = globalThis.fetch;
 
 let calls = 0;
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 /** The ids `/v1/models` lists, from a fresh handler with no registry snapshot cached. */
 interface ModelList {
@@ -76,13 +78,13 @@ beforeAll(async () => {
     );
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) => part.importConfig(YAML, "test"));
+  const stored = await controlPlane().models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 
 afterAll(async () => {
   globalThis.fetch = realFetch;
-  await withModelsPart(controlPlane(), (part) => part.importConfig("", "test"));
+  await controlPlane().models().importConfig("", "test");
 });
 
 describe("/v1/models around a bounded cooldown", () => {
@@ -105,9 +107,7 @@ describe("/v1/models around a bounded cooldown", () => {
     await new Promise((resolve) => setTimeout(resolve, COOLDOWN_WAIT_MS));
 
     // No result cleared the model's cooldown flags: only its deadline passed.
-    const [credential] = await withModelsPart(controlPlane(), (part) =>
-      part.listCredentials(FULL_ACCESS),
-    );
+    const [credential] = await controlPlane().models().listCredentials(FULL_ACCESS);
 
     expect(Object.values(credential?.modelStates ?? {})).toEqual([
       expect.objectContaining({ unavailable: true }),

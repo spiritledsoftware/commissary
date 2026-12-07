@@ -4,6 +4,8 @@
 import { createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { claudeFile, FULL_ACCESS, unknownModelBody } from "@commissary/models/testing";
 import { makeWebHandler } from "../src/http/app.ts";
 import { requestContext } from "../src/worker-env.ts";
@@ -17,7 +19,7 @@ const realFetch = globalThis.fetch;
 
 const upstreamModels: string[] = [];
 
-const stub = () => env.CONTROL_PLANE.getByName("global");
+const stub = () => controlPlaneOf(env, GLOBAL_ORG);
 
 /** The Claude executor always asks upstream for a stream. */
 const stream = (model: string): Response => {

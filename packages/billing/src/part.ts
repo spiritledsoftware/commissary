@@ -1,9 +1,10 @@
 /**
  * The Billing part of an org's ControlPlane (#134 "How an area's ControlPlane part works", #148): the single writer for
  * the org's plan, its free-usage counters and its billing cap, what Polar knows the org by and was sent of its usage,
- * and what a platform admin set for it (unbilled, raised ceilings; `store.ts`). An `RpcTarget` the composed
- * `ControlPlane` constructs once per object (`new BillingPart(ctx)`); callers reach it as `stub.billing().x(…)`, one
- * pipelined round trip. Methods exchange plain data only. New in the Workers port, no Go counterpart.
+ * and what a platform admin set for it (unbilled, raised ceilings; `store.ts`). A plain internal class the composed
+ * `ControlPlane` constructs once per object (`new BillingPart(ctx)`); callers reach it as `stub.billing().x(…)` through
+ * the client-side stub wrapper (`controlPlaneOf` / `controlPlaneStub`), which dispatches one plain-data `invokePart`
+ * RPC call. Methods exchange plain data only. New in the Workers port, no Go counterpart.
  *
  * The part itself does not know the deployment's mode: on a self-hosted Commissary nothing calls it (`env.ts`,
  * `meter.ts`), so it stores nothing there.
@@ -11,7 +12,6 @@
  * It has no secrets, no alarm and nothing of a member's: the base's notices of what changed (`memberLeft`, `teamDeleted`,
  * …) mean nothing to it.
  */
-import { RpcTarget } from "cloudflare:workers";
 import type { ControlPlanePart } from "@commissary/state";
 import type { CeilingKind, Ceilings, Plan, RaisedCeilings } from "./plan.ts";
 import type { PlanMeter } from "./plan-meter.ts";
@@ -26,11 +26,10 @@ import {
   type SubscriptionChange,
 } from "./store.ts";
 
-export class BillingPart extends RpcTarget implements ControlPlanePart, PlanMeter {
+export class BillingPart implements ControlPlanePart, PlanMeter {
   readonly #store: BillingStore;
 
   constructor(ctx: DurableObjectState) {
-    super();
     this.#store = new BillingStore(ctx.storage.sql);
   }
 

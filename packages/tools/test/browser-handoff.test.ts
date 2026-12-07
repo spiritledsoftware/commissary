@@ -12,6 +12,7 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { controlPlaneStub } from "@commissary/state";
 import type { ToolCall, ToolCallOutcome } from "../src/control-plane-part.ts";
 import type { HandoffResult } from "../src/browser/provider.ts";
 import {
@@ -42,7 +43,7 @@ const REASON = "Sign in to example.com, then click Done.";
 /** An org whose deployment has the browser, with the browser toolkit granted to all. */
 const org = async () => {
   const name = crypto.randomUUID();
-  const stub = env.BROWSER_CONTROL_PLANE.getByName(name);
+  const stub = controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(name));
 
   const written = await stub.tools().writeGrant(
     {

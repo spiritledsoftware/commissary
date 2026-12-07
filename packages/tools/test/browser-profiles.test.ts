@@ -10,6 +10,7 @@ import { env, runInDurableObject } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import type { Schema } from "effect";
 import type { GrantSubject } from "@commissary/contract/grants";
+import { controlPlaneStub } from "@commissary/state";
 import { PROFILE_TABLES } from "../src/browser/profiles.ts";
 import { fakeBrowsers } from "./support/fake-sessions.ts";
 
@@ -30,7 +31,7 @@ interface Person {
  * browser toolkit's tools granted to everyone.
  */
 const org = async () => {
-  const stub = env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID());
+  const stub = controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
   await stub.setMembershipSettings({ privateToolkits: true });
 

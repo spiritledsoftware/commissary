@@ -9,7 +9,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { newOrgId, type OrgId } from "@commissary/core";
 import { resetUsageDb } from "@commissary/models/testing";
-import { platformOf } from "@commissary/state";
+import { controlPlaneOf, platformOf } from "@commissary/state";
 import { fakeMcpServer, serveFakeMcpServers } from "@commissary/tools/testing";
 import worker from "../src/index.ts";
 import { addMember, issueKey, type TestMember } from "./support/client.ts";
@@ -27,7 +27,7 @@ const APP_HOST = { APP_DOMAIN: "app.example.com", API_DOMAIN: "localhost" };
 
 const viewer = (member: TestMember, admin = false) => ({ member: member.id, admin });
 
-const toolsOf = (org: OrgId) => env.CONTROL_PLANE.getByName(org).tools();
+const toolsOf = (org: OrgId) => controlPlaneOf(env, org).tools();
 
 /** A toolkit's approval rules as the Tools part takes them. */
 type ApprovalRules = NonNullable<

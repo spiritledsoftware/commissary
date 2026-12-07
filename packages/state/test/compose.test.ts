@@ -1,16 +1,23 @@
 // The ControlPlane composed from the org-wide base and the areas' parts (`composeControlPlane`; #134 "How an area's
 // ControlPlane part works", #148), on the test Worker's ControlPlane (test/worker.ts) with two dummy parts in workerd
-// and real SQLite storage. Callers reach a part in one pipelined call through a method of its name, `stub.dummy().x()`
-// (vitest-pool-workers refuses a pipelined call through a getter of a Durable Object stub, which #134 first planned).
+// and real SQLite storage. Callers reach a part through the client-side stub wrapper (`controlPlaneOf` /
+// `controlPlaneStub`, `stub.dummy().x()`), which dispatches a single plain-data `invokePart` RPC call so no `RpcTarget`
+// stub ever crosses the Durable Object boundary or blocks `evictDurableObject`.
 // The parts keep their own tables, read the base through `core`, hear what changed in the org, and share the object's
-// one alarm. A stub of a part the test still holds keeps `evictDurableObject` from finishing, so a test that restarts
-// the object disposes of it first (`withPart`).
-import { evictDurableObject, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
+// one alarm.
+import { evictDurableObject, runDurableObjectAlarm } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { OrgId } from "@commissary/core";
-import { composeControlPlane } from "../src/index.ts";
-import { alarmOf, ORG_WIDE_TABLES, tablesOf, USD, withPart } from "./testing.ts";
+import { composeControlPlane, controlPlaneOf, inObjectPart } from "../src/index.ts";
+import {
+  alarmOf,
+  evictControlPlane,
+  ORG_WIDE_TABLES,
+  runInControlPlane,
+  tablesOf,
+  USD,
+} from "./testing.ts";
 import { DummyPart } from "./support/dummy-part.ts";
 
 const OWNER = { role: "owner", sensitive: true } as const;
@@ -28,7 +35,7 @@ const PART_TABLES = [
 
 const freshOrg = () => OrgId.make(`compose-${crypto.randomUUID().slice(0, 8)}`);
 
-const fresh = () => env.CONTROL_PLANE.getByName(freshOrg());
+const fresh = () => controlPlaneOf(env, freshOrg());
 
 type Stub = ReturnType<typeof fresh>;
 
@@ -42,7 +49,7 @@ const addMember = async (stub: Stub, email: string): Promise<string> => {
 };
 
 describe("a ControlPlane composed with area parts", () => {
-  it("reaches each part in one pipelined call, stub.dummy().x(), constructed once per object", async () => {
+  it("reaches each part in one plain-data call, stub.dummy().x(), constructed once per object", async () => {
     const stub = fresh();
 
     expect(await stub.dummy().add("a")).toBe(1);
@@ -50,18 +57,48 @@ describe("a ControlPlane composed with area parts", () => {
     expect(await stub.dummy().list()).toEqual(["a", "b"]);
     expect(await stub.other().list()).toEqual([]);
     expect(
-      await runInDurableObject(
+      await runInControlPlane(
         stub,
-        (plane) => plane.dummy() === plane.dummy() && plane.dummy() !== plane.other(),
+        (plane) =>
+          inObjectPart(plane, "dummy") === inObjectPart(plane, "dummy") &&
+          inObjectPart(plane, "dummy") !== inObjectPart(plane, "other"),
       ),
     ).toBe(true);
+  });
+
+  it("leaves no dangling RPC stub after part calls so evictDurableObject finishes immediately without manual disposal", async () => {
+    const org = freshOrg();
+    const raw = env.CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneOf(env, org);
+
+    expect(await stub.dummy().add("no-leak")).toBe(1);
+    // Holding the part accessor across calls or calling directly never opens a remote RpcTarget stub.
+    const part = stub.dummy();
+    expect(await part.addLater("still-no-leak")).toBe(2);
+    await evictDurableObject(raw);
+
+    expect(await stub.dummy().list()).toEqual(["no-leak", "still-no-leak"]);
+  });
+
+  it("refuses unknown parts and internal ControlPlanePart lifecycle methods over invokePart", async () => {
+    const stub = fresh();
+    const settled = async <T>(call: PromiseLike<T>): Promise<T> => await call;
+
+    await expect(settled(stub.invokePart("missing", "add", []))).rejects.toThrow(
+      'unknown ControlPlane part "missing"',
+    );
+
+    for (const internal of ["alarm", "wipe", "sealPlaintext", "memberLeft", "constructor"])
+      await expect(settled(stub.invokePart("dummy", internal, []))).rejects.toThrow(
+        `dummy.${internal} is not a ControlPlane part RPC method`,
+      );
   });
 
   it("keeps each part's tables next to the base's, and they outlive a restart", async () => {
     const stub = fresh();
 
-    await withPart(stub.dummy(), (part) => part.add("kept"));
-    await evictDurableObject(stub);
+    await stub.dummy().add("kept");
+    await evictControlPlane(stub);
 
     expect(await stub.dummy().list()).toEqual(["kept"]);
     expect(await tablesOf(stub)).toEqual([...ORG_WIDE_TABLES, ...PART_TABLES].toSorted());
@@ -69,7 +106,7 @@ describe("a ControlPlane composed with area parts", () => {
 
   it("gives each part the base's view: the org, its members and its teams", async () => {
     const org = freshOrg();
-    const stub = env.CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneOf(env, org);
 
     await stub.createTeam("eng");
     await addMember(stub, "a@example.com");
@@ -83,8 +120,8 @@ describe("a ControlPlane composed with area parts", () => {
   it("asks the parts to seal their plain text once, when the org's data key is made", async () => {
     const stub = fresh();
 
-    expect(await withPart(stub.dummy(), (part) => part.calls())).toEqual(["sealPlaintext"]);
-    await evictDurableObject(stub);
+    expect(await stub.dummy().calls()).toEqual(["sealPlaintext"]);
+    await evictControlPlane(stub);
     expect(await stub.dummy().calls()).toEqual(["sealPlaintext"]);
     expect(await stub.other().calls()).toEqual(["sealPlaintext"]);
   });
@@ -166,7 +203,7 @@ describe("a ControlPlane composed with area parts", () => {
     await stub.dummy().chargeSpend({ memberId: b, apiKeyId: key.value.record.id }, USD);
 
     const counted = async () =>
-      runInDurableObject(stub, (_plane, state) =>
+      runInControlPlane(stub, (_plane, state) =>
         state.storage.sql
           .exec<{ kind: string; subject: string }>(
             "SELECT DISTINCT subject_kind AS kind, subject_id AS subject FROM spend_counters",
@@ -203,8 +240,11 @@ describe("a ControlPlane composed with area parts", () => {
     const stub = fresh();
 
     await stub.dummy().add("gone");
-    await runInDurableObject(stub, async (plane) => {
-      const wipes = [vi.spyOn(plane.dummy(), "wipe"), vi.spyOn(plane.other(), "wipe")];
+    await runInControlPlane(stub, async (plane) => {
+      const wipes = [
+        vi.spyOn(inObjectPart(plane, "dummy"), "wipe"),
+        vi.spyOn(inObjectPart(plane, "other"), "wipe"),
+      ];
 
       await plane.wipeOrg();
 
@@ -218,6 +258,7 @@ describe("a ControlPlane composed with area parts", () => {
     for (const name of [
       "admit",
       "wipeOrg",
+      "invokePart",
       "alarm",
       "constructor",
       "ctx",
@@ -264,8 +305,8 @@ describe("the composed ControlPlane's one alarm", () => {
     const stub = fresh();
     const later = Date.now() + HOUR_MS;
 
-    await withPart(stub.dummy(), (part) => part.wakeAt(later));
-    await evictDurableObject(stub);
+    await stub.dummy().wakeAt(later);
+    await evictControlPlane(stub);
 
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await stub.dummy().calls()).toEqual(["sealPlaintext", "alarm"]);

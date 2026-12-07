@@ -5,6 +5,8 @@
 // (apps/app/test/auth-index-keyed.test.ts).
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import {
   authIndexOf,
   emptyKeyAuthIndexOf,
@@ -70,7 +72,7 @@ const realFetch = globalThis.fetch;
 
 let upstreamStatus = 200;
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 const call = async (path: string, init?: RequestInit) =>
   await exports.default.fetch(new Request(`http://localhost${path}`, init));

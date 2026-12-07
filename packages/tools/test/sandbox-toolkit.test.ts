@@ -10,6 +10,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { Schema } from "effect";
 import type { SandboxNetwork } from "@commissary/contract/tools";
 import { OrgId } from "@commissary/core";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import { deleteOrgSandboxSessions } from "../src/org-deletion.ts";
 import { CLOSE_REPORT_MS, SESSION_IDLE_MS as IDLE_MS } from "../src/sandbox/provider.ts";
 import { SandboxSessionStore } from "../src/sandbox/sessions.ts";
@@ -25,9 +27,11 @@ const BOB = { member: "m-bob", admin: false };
 
 type Viewer = typeof ALICE;
 
-const withSandbox = () => env.SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID());
+const withSandbox = () =>
+  controlPlaneStub(env.SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
-const withOtherProvider = () => env.OTHER_SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID());
+const withOtherProvider = () =>
+  controlPlaneStub(env.OTHER_SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 type Stub = ReturnType<typeof withSandbox>;
 
@@ -239,7 +243,7 @@ describe("the sandbox toolkit", () => {
 
   it("deletes a session idle for a day, and its owner's later calls answer that it is closed", async () => {
     const org = crypto.randomUUID();
-    const stub = env.SANDBOX_CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneStub(env.SANDBOX_CONTROL_PLANE.getByName(org));
 
     await grantEveryone(stub);
     const session = await open(stub, ALICE);
@@ -299,7 +303,7 @@ describe("the sandbox toolkit", () => {
 
 /** The org's open sandbox sessions as its ControlPlane keeps them: id, member and principal. */
 const tracked = async (stub: Stub) =>
-  await runInDurableObject(stub, (_instance, state) =>
+  await runInControlPlane(stub, (_instance, state) =>
     state.storage.sql
       .exec<{ id: string; member: string; principal: string }>(
         "SELECT id, member, principal FROM sandbox_sessions ORDER BY opened_at, id",
@@ -332,7 +336,7 @@ describe("the org's open sandbox sessions", () => {
 
   it("are kept by the ControlPlane while open, and a member's leaving deletes theirs at once", async () => {
     const org = crypto.randomUUID();
-    const stub = env.SANDBOX_CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneStub(env.SANDBOX_CONTROL_PLANE.getByName(org));
 
     await grantEveryone(stub);
     const mine = await open(stub, ALICE);
@@ -354,8 +358,8 @@ describe("the org's open sandbox sessions", () => {
       ].toSorted(byId),
     );
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().memberLeft(ALICE.member);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(ALICE.member);
     });
 
     // Alice's sessions are gone with their files, with no note that they were.
@@ -372,21 +376,21 @@ describe("the org's open sandbox sessions", () => {
 
   it("leave a member's session idle past its day, closed by the sandbox already, to report its close when they leave", async () => {
     const org = crypto.randomUUID();
-    const stub = env.SANDBOX_CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneStub(env.SANDBOX_CONTROL_PLANE.getByName(org));
 
     await grantEveryone(stub);
     const idle = await open(stub, ALICE);
     const recent = await open(stub, ALICE);
 
-    await runInDurableObject(stub, (_instance, state) => {
+    await runInControlPlane(stub, (_instance, state) => {
       state.storage.sql.exec(
         `UPDATE sandbox_sessions SET last_used = ? WHERE id = ?`,
         Date.now() - IDLE_MS - 60_000,
         idle,
       );
     });
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().memberLeft(ALICE.member);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(ALICE.member);
     });
 
     // Only the session used within the day is purged; the other is left to its own close.
@@ -403,13 +407,13 @@ describe("the org's open sandbox sessions", () => {
     const now = Date.now();
     const overdue = now + IDLE_MS + CLOSE_REPORT_MS;
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(overdue - 60_000);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(overdue - 60_000);
     });
     expect((await tracked(stub)).map(([id]) => id)).toEqual([session]);
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(overdue + 60_000);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(overdue + 60_000);
     });
     expect(await tracked(stub)).toEqual([]);
   });
@@ -419,7 +423,7 @@ describe("the org's open sandbox sessions", () => {
     const now = Date.now();
     const overdue = now + IDLE_MS + CLOSE_REPORT_MS;
 
-    await runInDurableObject(stub, (_instance, state) =>
+    await runInControlPlane(stub, (_instance, state) =>
       state.storage.sql.exec(
         `INSERT INTO sandbox_sessions (id, toolkit_id, member, principal, opened_at, last_used)
          VALUES ('run_session', 'sandbox', '', 'run:ar_1', ?, ?)`,
@@ -429,22 +433,22 @@ describe("the org's open sandbox sessions", () => {
     );
 
     // A day unused is not enough, as for any session: its close may still be reported.
-    const next = await runInDurableObject(
+    const next = await runInControlPlane(
       stub,
-      async (instance) => await instance.tools().alarm(now + IDLE_MS),
+      async (instance) => await inObjectPart(instance, "tools").alarm(now + IDLE_MS),
     );
 
     expect((await tracked(stub)).map(([id]) => id)).toEqual(["run_session"]);
     expect(next).toBeLessThanOrEqual(overdue);
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(overdue + 60_000);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(overdue + 60_000);
     });
     expect(await tracked(stub)).toEqual([]);
   });
   it("are deleted with the org, within the deletion's budget", async () => {
     const org = OrgId.make(crypto.randomUUID());
-    const stub = env.SANDBOX_CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneStub(env.SANDBOX_CONTROL_PLANE.getByName(org));
     const step = deleteOrgSandboxSessions({ CONTROL_PLANE: env.SANDBOX_CONTROL_PLANE });
 
     await grantEveryone(stub);
@@ -648,7 +652,7 @@ describe("the sandbox's network", () => {
         .then((result) => (result.ok ? undefined : result.error)),
     ).toBe("forbidden");
 
-    const browser = env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID());
+    const browser = controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
     const onBrowser = await browser
       .tools()
@@ -700,7 +704,7 @@ describe("another sandbox provider", () => {
 
 describe("the purge of the sessions retired agent runs left (ADR 0048, #451)", () => {
   const columns = async (stub: Stub) =>
-    await runInDurableObject(stub, (_instance, state) =>
+    await runInControlPlane(stub, (_instance, state) =>
       state.storage.sql
         .exec<{ name: string }>("PRAGMA table_info(sandbox_sessions)")
         .toArray()
@@ -712,7 +716,7 @@ describe("the purge of the sessions retired agent runs left (ADR 0048, #451)", (
 
     await grantEveryone(stub);
     await open(stub, ALICE);
-    await runInDurableObject(stub, (_instance, state) => {
+    await runInControlPlane(stub, (_instance, state) => {
       state.storage.sql.exec("ALTER TABLE sandbox_sessions ADD COLUMN purge_retry_at INTEGER");
       state.storage.sql.exec("ALTER TABLE sandbox_sessions ADD COLUMN purge_failures INTEGER");
     });

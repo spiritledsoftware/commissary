@@ -1,8 +1,10 @@
 // The Tools part of the ControlPlane (#196) over RPC, against fake MCP servers served in workerd: toolkits, their tool
 // lists with full names, classes and stable ids, the rules that keep full names unique (ADR 0037), overrides keyed by
 // stable id, the cron refresh and what goes when a member leaves, an upstream session ages or the org is deleted.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { SESSION_LIFETIME_MS, TOOLS_TABLES, ToolkitStore } from "../src/toolkits/store.ts";
 import { fakeMcpServer, serveFakeMcpServers } from "./support/mcp-server.ts";
@@ -22,7 +24,7 @@ const EVERYONE = { kind: "everyone" as const };
 
 /** A new org's ControlPlane, with private credentials and private toolkits on (a new org has them off). */
 const plane = async () => {
-  const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+  const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
   await stub.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
@@ -562,9 +564,9 @@ describe("prices (#199)", () => {
   });
 
   it("upgrade a ControlPlane whose toolkits predate them: every tool stays free", async () => {
-    const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+    const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
-    const prices = await runInDurableObject(stub, (_instance, state) => {
+    const prices = await runInControlPlane(stub, (_instance, state) => {
       const sql = state.storage.sql;
 
       // The tables as #196 created them, before prices.
@@ -798,7 +800,7 @@ const NO_SECRETS = {
 
 /** The upstream sessions the ControlPlane keeps, as rows. */
 const keptSessions = (stub: Stub) =>
-  runInDurableObject(stub, (_instance, state) =>
+  runInControlPlane(stub, (_instance, state) =>
     state.storage.sql
       .exec<{ protocol_version: string; session_id: string; opened_at: number }>(
         `SELECT protocol_version, session_id, opened_at FROM toolkit_sessions`,
@@ -875,7 +877,7 @@ describe("what goes", () => {
     const expiry = kept.opened_at + SESSION_LIFETIME_MS;
 
     // The store at an explicit `now`: kept until seven days after it opened, and pruned then.
-    await runInDurableObject(stub, async (_instance, state) => {
+    await runInControlPlane(stub, async (_instance, state) => {
       const store = storeOf(state.storage.sql);
 
       expect(store.session(toolkit.id, ALICE.member, ALICE.member, expiry - 1)).toBeDefined();
@@ -885,7 +887,9 @@ describe("what goes", () => {
     });
 
     // The part's alarm at seven days after: the session goes, and nothing is left to wake up for.
-    expect(await runInDurableObject(stub, (instance) => instance.tools().alarm(expiry))).toBeNull();
+    expect(
+      await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").alarm(expiry)),
+    ).toBeNull();
     expect(await keptSessions(stub)).toEqual([]);
   });
 
@@ -905,8 +909,8 @@ describe("what goes", () => {
         POLICY,
       );
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().memberLeft(ALICE.member);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(ALICE.member);
     });
 
     const left = await stub.tools().listToolkits(ADMIN);
@@ -923,7 +927,7 @@ describe("what goes", () => {
     await stub.tools().setOverride(ADMIN, toolkit.id, 0, { tool: "t", hidden: true }, "test");
 
     const tables = () =>
-      runInDurableObject(stub, (_instance, state) =>
+      runInControlPlane(stub, (_instance, state) =>
         state.storage.sql
           .exec<{ name: string }>(`SELECT name FROM sqlite_master WHERE type = 'table'`)
           .toArray()

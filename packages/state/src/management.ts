@@ -6,7 +6,8 @@
 import { Effect } from "effect";
 import { bodyText, type CurrentOrg, type Reply, replyError } from "@commissary/core";
 import { isJsonObject, type Json } from "@commissary/json";
-import { type ControlPlaneStub, currentControlPlane, type StateEnv } from "./env.ts";
+import { type ControlPlaneStub } from "./compose.ts";
+import { currentControlPlane, type StateEnv } from "./env.ts";
 
 /** Calls a ControlPlane stub; a failed RPC is logged (never with payloads) and answered with 502. */
 export const callControlPlane = <S, R>(

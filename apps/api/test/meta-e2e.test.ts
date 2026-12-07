@@ -4,7 +4,8 @@
 // explicit client `prompt_cache_retention` passes through (Go f77a3c10).
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
 
@@ -91,9 +92,7 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const stored = await withModelsPart(env.CONTROL_PLANE.getByName("global"), (part) =>
-    part.importConfig(YAML, "test"),
-  );
+  const stored = await controlPlaneOf(env, GLOBAL_ORG).models().importConfig(YAML, "test");
 
   expect(stored.ok).toBe(true);
 });

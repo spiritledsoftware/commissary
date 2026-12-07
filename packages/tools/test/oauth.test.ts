@@ -6,11 +6,13 @@
 // again for a new authorization server, the client credentials grant (an OpenAPI toolkit's too, against a fake HTTP
 // API), and the outbound guard on every endpoint the metadata names. `TestClock` drives the time the Tools part reads: the callback window, a sign-in's expiry and when a
 // token gets its refresh.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { type Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { TOOLKIT_OAUTH_CLIENT_PATH } from "@commissary/core";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { clientMetadata, SIGN_IN_CALLBACK_PATH } from "../src/oauth/urls.ts";
 import { fakeHttpServer } from "./support/http-server.ts";
@@ -48,11 +50,11 @@ const CALLBACK = `https://${APP_HOST}${SIGN_IN_CALLBACK_PATH}`;
  * reads it.
  */
 const planeWithClock = async () => {
-  const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+  const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
   const clock = await Effect.runPromise(Effect.scoped(TestClock.make()));
 
   await Effect.runPromise(clock.setTime(Date.now()));
-  await runInDurableObject(stub, (instance) => instance.tools().useClock(clock));
+  await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
   await stub.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
   return {
@@ -620,7 +622,7 @@ describe("an OAuth credential's tokens", () => {
     const before = (await credentials(stub, ADMIN, toolkit.id)).shared?.expires_at;
 
     // The ControlPlane's alarm is set at the latest for the token refresh, halfway through a two-minute token's life.
-    const { alarm, refreshAt } = await runInDurableObject(stub, async (_instance, state) => ({
+    const { alarm, refreshAt } = await runInControlPlane(stub, async (_instance, state) => ({
       alarm: await state.storage.getAlarm(),
       refreshAt: state.storage.sql
         .exec<{ refresh_at: number }>(`SELECT refresh_at FROM toolkit_credentials`)
@@ -633,15 +635,15 @@ describe("an OAuth credential's tokens", () => {
 
     // Not yet due: nothing is asked.
     await clock.adjust("59 seconds");
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(clock.now());
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(clock.now());
     });
 
     expect(grants(auth)).toEqual(["authorization_code"]);
 
     await clock.adjust("2 seconds");
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(clock.now());
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(clock.now());
     });
 
     expect(grants(auth)).toEqual(["authorization_code", "refresh_token"]);

@@ -7,11 +7,12 @@ import { ConfigStoreError } from "../src/config/errors.ts";
 import { ConfigReader, ConfigSource } from "../src/config/reader.ts";
 import { decodeStoredConfig, type ConfigSnapshotWire } from "../src/config/store.ts";
 import { CurrentOrg, GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf, controlPlaneStub } from "@commissary/state";
 import { comparable } from "./support/config-entries.ts";
 import { type EnvServices, envContext } from "./support/context.ts";
 
 // Each test uses its own Durable Object instance; production uses getByName("global").
-const controlPlane = () => env.CONTROL_PLANE.getByName(crypto.randomUUID());
+const controlPlane = () => controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 const YAML = `
 routing:
@@ -118,13 +119,13 @@ describe("ControlPlane config storage (Workers pool)", () => {
       const name = crypto.randomUUID();
       yield* Effect.promise(
         async () =>
-          await env.CONTROL_PLANE.getByName(name)
+          await controlPlaneStub(env.CONTROL_PLANE.getByName(name))
             .models()
             .importConfig("routing: { strategy: fill-first }", "test"),
       );
 
       const snapshot = yield* Effect.promise(
-        async () => await env.CONTROL_PLANE.getByName(name).models().getConfig(),
+        async () => await controlPlaneStub(env.CONTROL_PLANE.getByName(name)).models().getConfig(),
       );
 
       assert.strictEqual(snapshot.version, 1);
@@ -134,7 +135,7 @@ describe("ControlPlane config storage (Workers pool)", () => {
   it.effect("ConfigReader reads through the Durable Object binding", () =>
     Effect.gen(function* () {
       // The reader always talks to getByName("global"); this is the only test that touches it.
-      const global = env.CONTROL_PLANE.getByName("global");
+      const global = controlPlaneOf(env, GLOBAL_ORG);
 
       const put = yield* Effect.promise(
         async () => await global.models().importConfig(YAML, "test"),

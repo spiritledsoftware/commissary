@@ -3,6 +3,7 @@
 import { env } from "cloudflare:workers";
 import { describe, expect, it } from "vite-plus/test";
 import { OrgId } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { scheduledTasks as toolsTasks } from "@commissary/tools/api";
 import { fakeMcpServer, serveFakeMcpServers } from "@commissary/tools/testing";
 import { runScheduledTasks } from "../src/scheduled.ts";
@@ -22,7 +23,7 @@ describe("the tool list refresh", () => {
     });
 
     const org = OrgId.make(`cron-${crypto.randomUUID().slice(0, 8)}`);
-    const plane = env.CONTROL_PLANE.getByName(org);
+    const plane = controlPlaneOf(env, org);
 
     const added = await plane.tools().addToolkit(
       ADMIN,

@@ -12,6 +12,7 @@ import {
 import { afterEach, describe, expect, it } from "vite-plus/test";
 import { Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { controlPlaneStub } from "@commissary/state";
 import { browserSessionStub, CLOSED_KEPT_MS } from "../src/browser/session-object.ts";
 import { MASK } from "../src/browser/session.ts";
 import { IDLE_TIMEOUT_MS } from "../src/browser/session-tools.ts";
@@ -61,7 +62,7 @@ afterEach(() => {
 /** An org whose deployment has the browser (or the other browser provider), with the browser toolkit granted to all. */
 const org = async (namespace = env.BROWSER_CONTROL_PLANE) => {
   const name = crypto.randomUUID();
-  const stub = namespace.getByName(name);
+  const stub = controlPlaneStub(namespace.getByName(name));
 
   const written = await stub.tools().writeGrant(
     {

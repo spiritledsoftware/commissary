@@ -5,11 +5,13 @@
 // the part cancels the crawls that may still be running at Browser Run when their member leaves and when the org is
 // deleted, and forgets a crawl 21 days after it started, when Browser Run no longer keeps its pages (`TestClock` drives
 // the time). Without the token there are no crawl tools (test/browser-toolkit.test.ts lists the toolkit without them).
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import { type Duration, Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { OrgId } from "@commissary/core";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { ToolGrantBody } from "@commissary/contract/grants";
 import { CRAWL_KEPT_MS, CRAWL_RUN_MS } from "../src/browser/crawls.ts";
 import { deleteOrgBrowserCrawls } from "../src/org-deletion.ts";
@@ -33,7 +35,7 @@ type Viewer = typeof ALICE;
 
 const CRAWL_TOOLS = ["browser_crawl_cancel", "browser_crawl_result", "browser_crawl_start"];
 
-const withCrawls = () => env.CRAWL_CONTROL_PLANE.getByName(crypto.randomUUID());
+const withCrawls = () => controlPlaneStub(env.CRAWL_CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 type Stub = ReturnType<typeof withCrawls>;
 
@@ -100,7 +102,7 @@ const testClock = async (stub: Stub) => {
   const now = Date.now();
 
   await Effect.runPromise(clock.setTime(now));
-  await runInDurableObject(stub, (instance) => instance.tools().useClock(clock));
+  await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
 
   return {
     /** The time the clock was set to. */
@@ -118,7 +120,7 @@ const cancelled = (ids: ReadonlyArray<string>) =>
 
 /** The org's crawls as its ControlPlane keeps them: id, member and principal. */
 const logged = async (stub: Stub) =>
-  await runInDurableObject(stub, (_instance, state) =>
+  await runInControlPlane(stub, (_instance, state) =>
     state.storage.sql
       .exec<{ id: string; member: string; principal: string }>(
         "SELECT id, member, principal FROM browser_crawls ORDER BY started_at, id",
@@ -252,8 +254,8 @@ describe("the org's browser crawls", () => {
     const alices = await start(stub, ALICE);
     const bobs = await start(stub, BOB);
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().memberLeft(ALICE.member);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(ALICE.member);
     });
 
     expect(cancelled([ended, alices, bobs])).toEqual([alices]);
@@ -270,24 +272,24 @@ describe("the org's browser crawls", () => {
     await grantEveryone(stub);
     const id = await start(stub, ALICE);
 
-    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
+    expect(await runInControlPlane(stub, (_instance, state) => state.storage.getAlarm())).toBe(
       clock.now + CRAWL_KEPT_MS,
     );
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(clock.now + CRAWL_KEPT_MS - 1);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(clock.now + CRAWL_KEPT_MS - 1);
     });
     expect((await logged(stub)).map(([crawl]) => crawl)).toEqual([id]);
 
-    await runInDurableObject(stub, async (instance) => {
-      await instance.tools().alarm(clock.now + CRAWL_KEPT_MS);
+    await runInControlPlane(stub, async (instance) => {
+      await inObjectPart(instance, "tools").alarm(clock.now + CRAWL_KEPT_MS);
     });
     expect(await logged(stub)).toEqual([]);
   });
 
   it("are cancelled at Browser Run when the org is deleted, within the deletion's budget", async () => {
     const org = OrgId.make(crypto.randomUUID());
-    const stub = env.CRAWL_CONTROL_PLANE.getByName(org);
+    const stub = controlPlaneStub(env.CRAWL_CONTROL_PLANE.getByName(org));
     const step = deleteOrgBrowserCrawls({ CONTROL_PLANE: env.CRAWL_CONTROL_PLANE });
 
     await grantEveryone(stub);

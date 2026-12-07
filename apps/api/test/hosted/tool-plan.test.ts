@@ -7,6 +7,7 @@ import { env } from "cloudflare:workers";
 import { beforeAll, describe, expect, it } from "vite-plus/test";
 import { FREE_USAGE, requestsUsed, seedRequestsUsed } from "@commissary/billing/testing";
 import { resetUsageDb } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 import { fakeMcpServer, serveFakeMcpServers } from "@commissary/tools/testing";
 import { call, keyedOrg, roomInWindow } from "./support.ts";
 
@@ -53,7 +54,7 @@ const orgWithToolkit = async (email: string) => {
     call: () => ({ content: [{ type: "text", text: "echoed" }] }),
   });
 
-  const added = await env.CONTROL_PLANE.getByName(staffed.org)
+  const added = await controlPlaneOf(env, staffed.org)
     .tools()
     .addToolkit(
       { member: staffed.member, admin: true },

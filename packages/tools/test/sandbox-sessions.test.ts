@@ -8,6 +8,8 @@ import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { Effect, Schema } from "effect";
 import { TestClock } from "effect/testing";
 import { SandboxSessionsList } from "@commissary/contract/sandbox-sessions";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import { SETTLE_RETRY_MS } from "../src/usage/session-close.ts";
 import { testClockStart } from "./support/clock.ts";
 import { spentAt } from "./support/spend.ts";
@@ -46,8 +48,8 @@ const org = async (fake = false) => {
   const name = crypto.randomUUID();
 
   const stub = fake
-    ? env.OTHER_SANDBOX_CONTROL_PLANE.getByName(name)
-    : env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(name);
+    ? controlPlaneStub(env.OTHER_SANDBOX_CONTROL_PLANE.getByName(name))
+    : controlPlaneStub(env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(name));
 
   const member = async (email: string, role: string) => {
     const added = await stub.addMember({ email, role }, OWNER, "test");
@@ -68,7 +70,7 @@ const org = async (fake = false) => {
 
   if (!fake) {
     await Effect.runPromise(clock.setTime(testClockStart()));
-    await runInDurableObject(stub, (instance) => instance.tools().useClock(clock));
+    await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
     (await sessionClass()).clock = clock;
   }
 

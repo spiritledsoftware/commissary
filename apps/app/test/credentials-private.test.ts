@@ -5,6 +5,7 @@
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import { OrgId } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import {
   ADMIN,
   claudeFile,
@@ -126,7 +127,7 @@ const upload = async (org: Org, who: Auth, name: string, query = "") =>
 
 const errorOf = (reply: { body: unknown }) => (reply.body as { error?: string }).error;
 
-const controlPlane = (org: Org) => env.CONTROL_PLANE.getByName(OrgId.make(org.id));
+const controlPlane = (org: Org) => controlPlaneOf(env, OrgId.make(org.id));
 
 const CLAUDE = { providers: ["claude"], model: "claude-sonnet-4-5" };
 

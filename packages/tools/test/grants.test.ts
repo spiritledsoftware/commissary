@@ -5,6 +5,7 @@
 import { env } from "cloudflare:test";
 import { describe, expect, it } from "vite-plus/test";
 import type { GrantSubject, ToolGrantBody } from "@commissary/contract/grants";
+import { controlPlaneStub } from "@commissary/state";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { fakeMcpServer, serveFakeMcpServers } from "./support/mcp-server.ts";
 
@@ -18,7 +19,7 @@ const EVERYONE: GrantSubject = { kind: "everyone" };
 
 /** A new org's ControlPlane with an org admin and two plain members, private credentials and toolkits on. */
 const org = async () => {
-  const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+  const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
   await stub.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 

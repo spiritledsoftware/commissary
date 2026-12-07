@@ -5,7 +5,13 @@
  */
 import { Context, Effect } from "effect";
 import { type OrgId, type Reply, CurrentOrg } from "@commissary/core";
-import { callControlPlane, controlPlaneOf, type SessionState } from "@commissary/state";
+import {
+  callControlPlane,
+  controlPlaneOf,
+  type ControlPlaneStub,
+  type ControlPlaneWithParts,
+  type SessionState,
+} from "@commissary/state";
 import type { ModelsPart } from "./control-plane-part.ts";
 
 /** The methods of the Models part Models calls: config, credentials, selection, refresh, quota, grants, spend, OAuth. */
@@ -67,14 +73,14 @@ type ModelsPartMethod =
   | "oauthCancel";
 
 /** The Models part of an org's ControlPlane (`ModelsPart`) as Models sees it: the methods it calls. */
-export type ModelsControlPlanePart = Pick<ModelsPart, ModelsPartMethod> & Rpc.RpcTargetBranded;
+export type ModelsControlPlanePart = Pick<ModelsPart, ModelsPartMethod>;
 
-/** Models' view of an org's ControlPlane: its part, reached in one pipelined round trip (`stub.models().x(…)`). */
-export interface ModelsControlPlane extends Rpc.DurableObjectBranded {
-  models(): ModelsControlPlanePart;
-}
+/** Models' view of an org's ControlPlane: its part, reached in one plain-data `invokePart` round trip (`stub.models().x(…)`). */
+export interface ModelsControlPlane extends ControlPlaneWithParts<{
+  readonly models: ModelsControlPlanePart;
+}> {}
 
-export type ModelsControlPlaneStub = DurableObjectStub<ModelsControlPlane>;
+export type ModelsControlPlaneStub = ControlPlaneStub<ModelsControlPlane>;
 
 export interface ModelsBindings {
   /** Model catalogs, signature cache, Antigravity state and client versions (Workers KV). */
@@ -99,7 +105,7 @@ export class ModelsEnv extends Context.Service<ModelsEnv, ModelsBindings>()(
   "commissary/models/ModelsEnv",
 ) {}
 
-/** The Models part of `org`'s ControlPlane, reached in one pipelined round trip. */
+/** The Models part of `org`'s ControlPlane, reached in one plain-data `invokePart` round trip per call. */
 export const modelsPartOf = (env: ModelsBindings, org: OrgId) => controlPlaneOf(env, org).models();
 
 /** The ControlPlane of the current org, seen through {@link ModelsControlPlane}. */

@@ -8,6 +8,8 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { NewSpendLimit } from "@commissary/state/spend";
 import {
   type BrowserSessionNamespace,
@@ -62,7 +64,7 @@ afterEach(async () => {
  */
 const browserOrg = async (hourPrice?: number) => {
   const name = crypto.randomUUID();
-  const stub = env.BROWSER_CONTROL_PLANE.getByName(name);
+  const stub = controlPlaneStub(env.BROWSER_CONTROL_PLANE.getByName(name));
 
   const member = async (email: string, role: string) => {
     const added = await stub.addMember({ email, role }, OWNER, "test");
@@ -83,7 +85,7 @@ const browserOrg = async (hourPrice?: number) => {
 
   // Noon UTC ahead: its daily limits' day never ends within a test, and the sessions' alarms are never past.
   await Effect.runPromise(clock.setTime(testClockStart()));
-  await runInDurableObject(stub, (instance) => instance.tools().useClock(clock));
+  await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
   (await sessionClass()).clock = clock;
 
   const written = await stub.tools().writeGrant(
@@ -252,7 +254,9 @@ describe("the price per browser hour", () => {
   });
 
   it("belongs to the browser toolkit only: the sandbox toolkit refuses one", async () => {
-    const tools = env.SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID()).tools();
+    const tools = controlPlaneStub(
+      env.SANDBOX_CONTROL_PLANE.getByName(crypto.randomUUID()),
+    ).tools();
 
     expect(
       await tools.updateToolkit(

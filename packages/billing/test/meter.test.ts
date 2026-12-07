@@ -6,7 +6,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { CurrentOrg, newOrgId, type OrgId } from "@commissary/core";
-import { platformOf } from "@commissary/state";
+import { controlPlaneOf, platformOf } from "@commissary/state";
 import {
   type BillingBindings,
   BillingEnv,
@@ -106,9 +106,7 @@ describe("countRequest", () => {
         yield* Effect.flip(asOrg(org, countRequest));
 
         // Changed behind the cache's back (another isolate switched the plan): seen after the TTL, not before.
-        yield* Effect.promise(
-          async () => await env.CONTROL_PLANE.getByName(org).billing().setPlan("payg"),
-        );
+        yield* Effect.promise(async () => await controlPlaneOf(env, org).billing().setPlan("payg"));
 
         const again = yield* Effect.flip(asOrg(org, countRequest));
 
@@ -213,7 +211,7 @@ describe("countRequest", () => {
 
         // An owner removed the cap through the app Worker: this isolate's refusal was not forgotten.
         yield* Effect.promise(
-          async () => await env.CONTROL_PLANE.getByName(org).billing().setBillingCap(null),
+          async () => await controlPlaneOf(env, org).billing().setBillingCap(null),
         );
         assert.instanceOf(yield* Effect.flip(asOrg(org, countRequest)), PlanLimitReached);
 
@@ -230,7 +228,7 @@ describe("countRequest", () => {
       const org = newOrgId();
 
       yield* Effect.promise(async () => {
-        await env.CONTROL_PLANE.getByName(org).billing().applySubscription({
+        await controlPlaneOf(env, org).billing().applySubscription({
           status: "past_due",
           subscriptionId: "sub_1",
           customerId: "cus_1",

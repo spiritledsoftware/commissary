@@ -1,19 +1,17 @@
 /**
  * A dummy area part of the ControlPlane (#134 "How an area's ControlPlane part works"), composed with the org-wide base
- * by the test Worker (test/worker.ts) as an area's part is: an `RpcTarget` constructed once per object with the base's
+ * by the test Worker (test/worker.ts) as an area's part is: a plain internal class constructed once per object with the base's
  * view (`core`), creating its own tables (named after the part, so two parts keep theirs apart), told what the base
  * changed, and woken by the base's one alarm. It records each call the base makes, so tests can read them back.
  */
-import { RpcTarget } from "cloudflare:workers";
 import type { ControlPlanePart, OrgCore, SecretCipher } from "../../src/index.ts";
 
-export class DummyPart extends RpcTarget implements ControlPlanePart {
+export class DummyPart implements ControlPlanePart {
   readonly #sql: SqlStorage;
   readonly #core: OrgCore;
   readonly #name: string;
 
   constructor(ctx: DurableObjectState, name: string, core: OrgCore) {
-    super();
     this.#sql = ctx.storage.sql;
     this.#core = core;
     this.#name = name;

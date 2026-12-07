@@ -5,7 +5,9 @@
 // b824c052, f911b453, 9abeef8c, 5dff8b67).
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
 
@@ -298,29 +300,30 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const controlPlane = env.CONTROL_PLANE.getByName("global");
-  const stored = await withModelsPart(controlPlane, (part) => part.importConfig(YAML, "test"));
+  const models = controlPlaneOf(env, GLOBAL_ORG).models();
+  const stored = await models.importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 
-  const imported = await withModelsPart(controlPlane, (part) =>
-    part.importAuthFile("copilot-42.json", JSON.stringify(CREDENTIAL), {}, FULL_ACCESS),
+  const imported = await models.importAuthFile(
+    "copilot-42.json",
+    JSON.stringify(CREDENTIAL),
+    {},
+    FULL_ACCESS,
   );
 
   expect(imported.ok).toBe(true);
 
   // A credential whose origin is not one of Copilot's: its token must never leave.
-  const untrusted = await withModelsPart(controlPlane, (part) =>
-    part.importAuthFile(
-      "copilot-43.json",
-      JSON.stringify({
-        ...CREDENTIAL,
-        account_id: "43",
-        prefix: "untrusted",
-        base_url: "https://copilot.evil.example",
-      }),
-      {},
-      FULL_ACCESS,
-    ),
+  const untrusted = await models.importAuthFile(
+    "copilot-43.json",
+    JSON.stringify({
+      ...CREDENTIAL,
+      account_id: "43",
+      prefix: "untrusted",
+      base_url: "https://copilot.evil.example",
+    }),
+    {},
+    FULL_ACCESS,
   );
 
   expect(untrusted.ok).toBe(true);

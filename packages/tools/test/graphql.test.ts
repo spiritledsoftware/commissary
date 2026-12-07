@@ -10,6 +10,7 @@ import { buildSchema, graphqlSync } from "graphql";
 import { describe, expect, it } from "vite-plus/test";
 import type { Schema } from "effect";
 import { OUTBOUND_REFUSED_MESSAGE } from "@commissary/core";
+import { controlPlaneStub } from "@commissary/state";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { MAX_SDL_BYTES, NO_INTROSPECTION } from "../src/graphql/schema.ts";
 import { ToolkitStore } from "../src/toolkits/store.ts";
@@ -37,7 +38,7 @@ const ALICE = { member: "m-alice", admin: false };
 
 const EVERYONE = { kind: "everyone" as const };
 
-const plane = () => env.CONTROL_PLANE.getByName(crypto.randomUUID());
+const plane = () => controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
 type Stub = ReturnType<typeof plane>;
 

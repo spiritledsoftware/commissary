@@ -4,6 +4,7 @@ import { assert, describe, it } from "@effect/vitest";
 import { Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { newOrgId } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import {
   type BillingBindings,
   BillingEnv,
@@ -78,7 +79,7 @@ describe("limitClientRate", () => {
         const org = newOrgId();
         const onFree = limiter(10);
         const onPayg = limiter(10);
-        const part = env.CONTROL_PLANE.getByName(org).billing();
+        const part = controlPlaneOf(env, org).billing();
 
         const change = (status: "active" | "past_due", changedAt: number) =>
           Effect.promise(async () => {
@@ -124,9 +125,7 @@ describe("limitClientRate", () => {
       yield* run;
 
       // Changed behind the cache's back (a plan change in another isolate): not seen at once, seen after the TTL.
-      yield* Effect.promise(
-        async () => await env.CONTROL_PLANE.getByName(org).billing().setPlan("payg"),
-      );
+      yield* Effect.promise(async () => await controlPlaneOf(env, org).billing().setPlan("payg"));
       yield* run;
       assert.deepStrictEqual([onFree.keys.length, onPayg.keys.length], [2, 0]);
 
@@ -149,7 +148,7 @@ describe("limitClientRate", () => {
         yield* Effect.promise(async () => {
           await setPlan(env, raised, "payg");
           await setPlan(env, other, "payg");
-          await env.CONTROL_PLANE.getByName(raised).billing().raiseCeilings({ requestRate: 1200 });
+          await controlPlaneOf(env, raised).billing().raiseCeilings({ requestRate: 1200 });
         });
 
         const run = (org: typeof raised) =>

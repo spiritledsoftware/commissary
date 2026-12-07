@@ -4,11 +4,13 @@
 // 7523), a GitHub App's installation token, and an RFC 8693 token exchange: tokens cached until near their expiry,
 // minted again then and on a `401`, a refused exchange marking the credential as needing to be connected again, and
 // settings a credential needs refused when missing. `TestClock` drives the time the Tools part reads.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { type Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 import type { CredentialSettings } from "@commissary/contract/tools";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { hmac, percentEncode, sha256Hex } from "../src/signing/encoding.ts";
 import { signatureBaseString } from "../src/signing/oauth1.ts";
@@ -32,11 +34,11 @@ const EVERYONE = { kind: "everyone" as const };
 
 /** An org's ControlPlane whose Tools part reads the time from a `TestClock` at the real time. */
 const planeWithClock = async () => {
-  const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+  const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
   const clock = await Effect.runPromise(Effect.scoped(TestClock.make()));
 
   await Effect.runPromise(clock.setTime(Date.now()));
-  await runInDurableObject(stub, (instance) => instance.tools().useClock(clock));
+  await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
   await stub.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
   return {

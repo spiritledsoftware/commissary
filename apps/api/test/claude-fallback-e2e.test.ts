@@ -3,6 +3,8 @@
 // sees the model that served the answer and the fallback hop.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
+import { GLOBAL_ORG } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
 
@@ -94,7 +96,7 @@ beforeAll(async () => {
     return await upstream(request);
   };
 
-  const stored = await env.CONTROL_PLANE.getByName("global").models().importConfig(YAML, "test");
+  const stored = await controlPlaneOf(env, GLOBAL_ORG).models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 

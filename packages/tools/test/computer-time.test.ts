@@ -9,6 +9,8 @@ import { env, runDurableObjectAlarm, runInDurableObject } from "cloudflare:test"
 import { afterEach, beforeAll, describe, expect, it } from "vite-plus/test";
 import { Effect, type Schema } from "effect";
 import { TestClock } from "effect/testing";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { NewSpendLimit } from "@commissary/state/spend";
 import { refusedText } from "../src/mcp/endpoint.ts";
 import { COMPUTER_STOPPED_NOTE } from "../src/sandbox/toolkit.ts";
@@ -65,7 +67,7 @@ afterEach(async () => {
  */
 const computerOrg = async (hourPrice?: number) => {
   const name = crypto.randomUUID();
-  const stub = env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(name);
+  const stub = controlPlaneStub(env.COMPUTER_SANDBOX_CONTROL_PLANE.getByName(name));
 
   const member = async (email: string, role: string) => {
     const added = await stub.addMember({ email, role }, OWNER, "test");
@@ -86,7 +88,7 @@ const computerOrg = async (hourPrice?: number) => {
 
   // Noon UTC ahead: its daily limits' day never ends within a test, and the sessions' alarms are never past.
   await Effect.runPromise(clock.setTime(testClockStart()));
-  await runInDurableObject(stub, (instance) => instance.tools().useClock(clock));
+  await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
   (await sessionClass()).clock = clock;
 
   const written = await stub.tools().writeGrant(
@@ -201,7 +203,7 @@ const sessionRecord = async (id: string) =>
 
 /** The ids of the org's sandbox sessions its part keeps. */
 const keptSessions = (org: Org) =>
-  runInDurableObject(org.stub, (_instance, state) =>
+  runInControlPlane(org.stub, (_instance, state) =>
     state.storage.sql
       .exec<{ id: string }>(`SELECT id FROM sandbox_sessions ORDER BY id`)
       .toArray()
@@ -273,7 +275,10 @@ describe("the price per computer hour", () => {
   });
 
   it("belongs to the sandbox toolkit only: the browser toolkit refuses one, and takes its own", async () => {
-    const tools = env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()).tools();
+    const tools = controlPlaneStub(
+      env.BROWSER_CONTROL_PLANE.getByName(crypto.randomUUID()),
+    ).tools();
+
     const admin = { member: "m-admin", admin: true };
 
     expect(
@@ -837,8 +842,8 @@ describe("a member's leaving", () => {
 
     await bash(org, id, ON_COMPUTER);
     await org.advance(MINUTE);
-    await runInDurableObject(org.stub, async (instance) => {
-      await instance.tools().memberLeft(org.alice.member);
+    await runInControlPlane(org.stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(org.alice.member);
     });
 
     expect(await org.spent()).toBe(MINUTE);
@@ -873,8 +878,8 @@ describe("a member's leaving", () => {
     await org.advance(DAY / 2);
     expect(await bash(org, id, ON_COMPUTER)).toMatchObject({ outcome: "result" });
     await org.advance(DAY * 0.75);
-    await runInDurableObject(org.stub, async (instance) => {
-      await instance.tools().memberLeft(org.alice.member);
+    await runInControlPlane(org.stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(org.alice.member);
     });
 
     expect(await keptSessions(org)).toEqual([]);
@@ -897,8 +902,8 @@ describe("a member's leaving", () => {
     await bash(org, id, ON_COMPUTER);
     await org.advance(MINUTE);
     session.failRecords = 1;
-    await runInDurableObject(org.stub, async (instance) => {
-      await instance.tools().memberLeft(org.alice.member);
+    await runInControlPlane(org.stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(org.alice.member);
     });
 
     // Charged and forgotten by the part; its files gone, its note kept with the record.
@@ -918,8 +923,8 @@ describe("a member's leaving", () => {
     expect(await org.spent()).toBe(MINUTE);
 
     // A second leaving finds it closed: nothing more is charged or written.
-    await runInDurableObject(org.stub, async (instance) => {
-      await instance.tools().memberLeft(org.alice.member);
+    await runInControlPlane(org.stub, async (instance) => {
+      await inObjectPart(instance, "tools").memberLeft(org.alice.member);
     });
     expect(await org.spent()).toBe(MINUTE);
   });

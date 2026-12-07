@@ -5,7 +5,9 @@
 // the other key, and the key is not cooled for it.
 import { env, exports } from "cloudflare:workers";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vite-plus/test";
-import { FULL_ACCESS, withModelsPart } from "@commissary/models/testing";
+import { GLOBAL_ORG } from "@commissary/core";
+import { FULL_ACCESS } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 
 const LIMITED_KEY = "AIza-limited-0001";
 
@@ -96,7 +98,7 @@ const chat = (model = MODEL, stream = false) =>
     }),
   );
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 interface Summary {
   readonly label: string;
@@ -110,9 +112,7 @@ interface Summary {
 /** The pool's summaries of the Gemini keys (config keys share one label, so their order tells them apart). */
 const summaries = async (): Promise<ReadonlyArray<Summary>> =>
   // SAFETY: `listCredentials` answers `CredentialSummary` objects, of which `Summary` is a subset.
-  (await withModelsPart(controlPlane(), (part) =>
-    part.listCredentials(FULL_ACCESS),
-  )) as unknown as ReadonlyArray<Summary>;
+  (await controlPlane().models().listCredentials(FULL_ACCESS)) as unknown as ReadonlyArray<Summary>;
 
 /** The latest time the key or one of its models is cooled until. */
 const cooledUntil = (summary: Summary | undefined): number =>
@@ -145,7 +145,7 @@ beforeAll(async () => {
     return stream ? sse([TEXT_CHUNK, STOP_CHUNK]) : Response.json(GENERATED);
   };
 
-  const stored = await withModelsPart(controlPlane(), (part) => part.importConfig(YAML, "test"));
+  const stored = await controlPlane().models().importConfig(YAML, "test");
   expect(stored.ok).toBe(true);
 });
 

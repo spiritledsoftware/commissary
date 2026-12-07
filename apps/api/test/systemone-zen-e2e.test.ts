@@ -6,7 +6,8 @@ import { env, exports } from "cloudflare:workers";
 import { noul, TypeSafeClient } from "@typesafe-ai/sdk";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 import { GLOBAL_ORG } from "@commissary/core";
-import { FULL_ACCESS, resetUsageDb, withModelsPart } from "@commissary/models/testing";
+import { FULL_ACCESS, resetUsageDb } from "@commissary/models/testing";
+import { controlPlaneOf } from "@commissary/state";
 import { addMember, issueKey } from "./support/client.ts";
 
 type Upstream = (request: Request) => Response | Promise<Response>;
@@ -97,7 +98,7 @@ const usageRows = async (): Promise<UsageRow[]> =>
   (await env.USAGE.prepare("SELECT * FROM usage_records ORDER BY requested_at").all<UsageRow>())
     .results;
 
-const controlPlane = () => env.CONTROL_PLANE.getByName("global");
+const controlPlane = () => controlPlaneOf(env, GLOBAL_ORG);
 
 interface Listed {
   readonly families: Record<
@@ -121,9 +122,7 @@ interface Listed {
 /** Runtime cooldowns of the single key of Zen's group `prefix`, as the provider keys view shows them. */
 const zenCooldowns = async (prefix: string) => {
   // SAFETY: the api-keys list contract (`@commissary/contract/provider-keys` ProviderKeysList).
-  const listed = (await withModelsPart(controlPlane(), (part) =>
-    part.providerKeysView(FULL_ACCESS),
-  )) as unknown as Listed;
+  const listed = (await controlPlane().models().providerKeysView(FULL_ACCESS)) as unknown as Listed;
 
   const entry = listed.families["opencode-zen"]?.find(({ group }) => group.prefix === prefix);
 

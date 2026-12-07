@@ -3,11 +3,13 @@
 // alike; the caller approves on a form, or an approver in the panel, after which the identical call goes through once
 // within the hour; the caller never approves their own call under a team or list rule; and the arguments, sealed at
 // rest, are gone after the decision and with the approval after the hour. `TestClock` drives the hour.
-import { env, runInDurableObject } from "cloudflare:test";
+import { env } from "cloudflare:test";
 import { type Duration, Effect } from "effect";
 import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 import type { ApprovalRules } from "@commissary/contract/approvals";
+import { controlPlaneStub, inObjectPart } from "@commissary/state";
+import { runInControlPlane } from "@commissary/state/testing";
 import type { FormAction, ToolCall } from "../src/control-plane-part.ts";
 import { fakeMcpServer, serveFakeMcpServers } from "./support/mcp-server.ts";
 
@@ -19,7 +21,7 @@ const OWNER = { role: "owner" as const, sensitive: false };
 
 /** A new org's ControlPlane with an org admin, alice, bob and carol, private credentials and toolkits on. */
 const org = async () => {
-  const stub = env.CONTROL_PLANE.getByName(crypto.randomUUID());
+  const stub = controlPlaneStub(env.CONTROL_PLANE.getByName(crypto.randomUUID()));
 
   await stub.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
@@ -146,7 +148,7 @@ const pendingId = (outcome: Awaited<ReturnType<typeof call>>): string => {
 
 /** The stored row of an approval, as SQLite holds it. */
 const row = async (plane: Org, id: string) =>
-  runInDurableObject(
+  runInControlPlane(
     plane.stub,
     (_instance, state) =>
       state.storage.sql
@@ -162,7 +164,9 @@ const testClock = async (plane: Org) => {
   const clock = await Effect.runPromise(Effect.scoped(TestClock.make()));
 
   await Effect.runPromise(clock.setTime(Date.now()));
-  await runInDurableObject(plane.stub, (instance) => instance.tools().useClock(clock));
+  await runInControlPlane(plane.stub, (instance) =>
+    inObjectPart(instance, "tools").useClock(clock),
+  );
 
   return { adjust: (duration: Duration.Input) => Effect.runPromise(clock.adjust(duration)) };
 };
@@ -618,8 +622,8 @@ describe("a pending approval", () => {
     if (!viewed.ok) throw new Error(viewed.message);
     const expiresAt = Date.parse(viewed.value.expires_at);
 
-    const next = await runInDurableObject(plane.stub, (instance) =>
-      instance.tools().alarm(expiresAt),
+    const next = await runInControlPlane(plane.stub, (instance) =>
+      inObjectPart(instance, "tools").alarm(expiresAt),
     );
 
     expect(await row(plane, lapsed)).toBeUndefined();

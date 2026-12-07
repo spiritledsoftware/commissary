@@ -13,6 +13,7 @@ import { afterAll, describe, expect, it } from "vite-plus/test";
 import { ManagementApi } from "@commissary/contract/api";
 import { ManagementError } from "@commissary/contract/errors";
 import { OrgId } from "@commissary/core";
+import { controlPlaneOf } from "@commissary/state";
 import { fakeMcpServer, serveFakeMcpServers } from "@commissary/tools/testing";
 import { ADMIN, isolatedPlatform, jsonInit, makeHarness, token } from "./support/management.ts";
 
@@ -121,7 +122,7 @@ const orgToolkit = async (org: Org): Promise<ToolkitBody> => {
 
 /** A pending approval of alice's call of `github_create_issue` with `args`, made as the MCP endpoint makes it. */
 const pendingCall = async (org: Org, args: Record<string, string>): Promise<string> => {
-  const outcome = await env.CONTROL_PLANE.getByName(org.id).tools().callTool(
+  const outcome = await controlPlaneOf(env, org.id).tools().callTool(
     { member: org.alice.id, admin: false },
     {
       name: "github_create_issue",
