@@ -34,8 +34,6 @@ export interface PutOp {
   readonly ifGeneration?: number;
   /** Upper bound of entries in the instance; the oldest writes are evicted beyond it (default 256). */
   readonly maxEntries?: number;
-  /** Upper bound of total stored UTF-16 units in the instance; clamped to {@link MAX_INSTANCE_CHARS}. */
-  readonly maxTotalChars?: number;
 }
 
 export interface DeleteOp {

@@ -45,16 +45,6 @@ const prune = Effect.gen(function* () {
 
   const uniqueIds = [...new Set(decoded.value.ids)];
 
-  if (uniqueIds.length === 0)
-    return jsonReply(200, {
-      checked: 0,
-      deleted: 0,
-      active: 0,
-      failed: 0,
-      bytes_reclaimed: 0,
-      failed_ids: [],
-    });
-
   const state = yield* StateEnv;
   const now = yield* Clock.currentTimeMillis;
 
@@ -63,33 +53,35 @@ const prune = Effect.gen(function* () {
   let bytesReclaimed = 0;
   const failedIds: string[] = [];
 
-  yield* Effect.forEach(
-    uniqueIds,
-    (id) =>
-      Effect.tryPromise({
-        try: async () => {
-          const objectId = state.SESSION_STATE.idFromString(id);
+  if (uniqueIds.length > 0) {
+    yield* Effect.forEach(
+      uniqueIds,
+      (id) =>
+        Effect.tryPromise({
+          try: async () => {
+            const objectId = state.SESSION_STATE.idFromString(id);
 
-          return await state.SESSION_STATE.get(objectId).prune(now);
-        },
-        catch: () => id,
-      }).pipe(
-        Effect.match({
-          onSuccess: (outcome) => {
-            if (outcome.deleted) {
-              deleted++;
-              bytesReclaimed += outcome.bytesBefore;
-            } else {
-              active++;
-            }
+            return await state.SESSION_STATE.get(objectId).prune(now);
           },
-          onFailure: (failedId) => {
-            failedIds.push(failedId);
-          },
-        }),
-      ),
-    { concurrency: PRUNE_CONCURRENCY, discard: true },
-  );
+          catch: () => id,
+        }).pipe(
+          Effect.match({
+            onSuccess: (outcome) => {
+              if (outcome.deleted) {
+                deleted++;
+                bytesReclaimed += outcome.bytesBefore;
+              } else {
+                active++;
+              }
+            },
+            onFailure: (failedId) => {
+              failedIds.push(failedId);
+            },
+          }),
+        ),
+      { concurrency: PRUNE_CONCURRENCY, discard: true },
+    );
+  }
 
   return jsonReply(200, {
     checked: uniqueIds.length,

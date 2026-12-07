@@ -1,9 +1,12 @@
-// Platform-admin SessionState prune route (`POST /v9/management/platform/session-state/prune`):
-// enforces platform-admin auth, validates hex DO IDs and batch size, deletes expired/empty instances without
-// recreating tables, and preserves active sessions with live entries.
+// Platform-admin SessionState prune route (`POST /v9/management/platform/session-state/prune`) and backfill CLI
+// runner (`tools/prune-session-state.ts`): enforces platform-admin auth, validates hex DO IDs and batch size, deletes
+// expired/empty instances without recreating tables, preserves active sessions, and covers pagination, headers,
+// redirect handling, canary cap, and retries.
 import { env, runInDurableObject } from "cloudflare:test";
+import { tablesOf } from "@commissary/state/testing";
 import { afterAll, beforeEach, describe, expect, it } from "vite-plus/test";
 import { MAX_PRUNE_BATCH } from "../src/management/session-state-routes.ts";
+import { pruneSessionState } from "../../../tools/prune-session-state.ts";
 import {
   controlPlane,
   jsonInit,
@@ -27,15 +30,41 @@ beforeEach(async () => {
   await resetControlPlane();
 });
 
-const userTables = (id: DurableObjectId) =>
-  runInDurableObject(env.SESSION_STATE.get(id), (_instance, state) =>
-    state.storage.sql
-      .exec<{ [column: string]: SqlStorageValue; name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'session_state_%' ORDER BY name",
-      )
-      .toArray()
-      .map((row) => row.name),
-  );
+const seedLegacyState = (
+  id: DurableObjectId,
+  row?: { readonly key: string; readonly value: string; readonly expiresAt: number },
+) =>
+  runInDurableObject(env.SESSION_STATE.get(id), (_instance, state) => {
+    state.storage.sql.exec(
+      `CREATE TABLE session_state_entries (
+         key TEXT PRIMARY KEY,
+         generation INTEGER NOT NULL,
+         expires_at INTEGER NOT NULL,
+         chunks INTEGER NOT NULL
+       )`,
+    );
+    state.storage.sql.exec(
+      `CREATE TABLE session_state_chunks (
+         key TEXT NOT NULL,
+         seq INTEGER NOT NULL,
+         data TEXT NOT NULL,
+         PRIMARY KEY (key, seq)
+       ) WITHOUT ROWID`,
+    );
+
+    if (row !== undefined) {
+      state.storage.sql.exec(
+        "INSERT INTO session_state_entries (key, generation, expires_at, chunks) VALUES (?, 1, ?, 1)",
+        row.key,
+        row.expiresAt,
+      );
+      state.storage.sql.exec(
+        "INSERT INTO session_state_chunks (key, seq, data) VALUES (?, 0, ?)",
+        row.key,
+        row.value,
+      );
+    }
+  });
 
 describe("POST /v9/management/platform/session-state/prune", () => {
   it("refuses org admins who are not platform admins", async () => {
@@ -88,33 +117,13 @@ describe("POST /v9/management/platform/session-state/prune", () => {
     const now = Date.now();
     const hour = 3_600_000;
 
-    // 1. Expired instance (written in the past, expired before now).
+    // 1. Expired instance seeded directly in SQLite (avoids arming a DO alarm in the past).
     const expiredId = env.SESSION_STATE.idFromName(`prune-expired-${crypto.randomUUID()}`);
-    await env.SESSION_STATE.get(expiredId).run(
-      [{ op: "put", key: "k", value: "stale", ttlMs: 1_000 }],
-      now - 60_000,
-    );
+    await seedLegacyState(expiredId, { key: "k", value: "stale", expiresAt: now - 60_000 });
 
     // 2. Legacy zombie instance (empty tables, no rows, no alarm).
     const zombieId = env.SESSION_STATE.idFromName(`prune-zombie-${crypto.randomUUID()}`);
-    await runInDurableObject(env.SESSION_STATE.get(zombieId), (_instance, state) => {
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_entries (
-           key TEXT PRIMARY KEY,
-           generation INTEGER NOT NULL,
-           expires_at INTEGER NOT NULL,
-           chunks INTEGER NOT NULL
-         )`,
-      );
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_chunks (
-           key TEXT NOT NULL,
-           seq INTEGER NOT NULL,
-           data TEXT NOT NULL,
-           PRIMARY KEY (key, seq)
-         ) WITHOUT ROWID`,
-      );
-    });
+    await seedLegacyState(zombieId);
 
     // 3. Active instance with a live entry.
     const liveId = env.SESSION_STATE.idFromName(`prune-live-${crypto.randomUUID()}`);
@@ -141,11 +150,189 @@ describe("POST /v9/management/platform/session-state/prune", () => {
     });
     expect((reply.body as { bytes_reclaimed: number }).bytes_reclaimed).toBeGreaterThan(0);
 
-    expect(await userTables(expiredId)).toEqual([]);
-    expect(await userTables(zombieId)).toEqual([]);
-    expect(await userTables(liveId)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await tablesOf(env.SESSION_STATE.get(expiredId))).toEqual([]);
+    expect(await tablesOf(env.SESSION_STATE.get(zombieId))).toEqual([]);
+    expect(await tablesOf(env.SESSION_STATE.get(liveId))).toEqual([
+      "session_state_chunks",
+      "session_state_entries",
+    ]);
     expect(
       (await env.SESSION_STATE.get(liveId).run([{ op: "get", key: "k" }], now))[0],
     ).toMatchObject({ value: "alive" });
+  });
+});
+
+const hexId = (n: number) => n.toString(16).padStart(64, "0");
+
+describe("tools/prune-session-state runner", () => {
+  it("paginates through nullable final cursor, retries 429/5xx, and drives the prune endpoint", async () => {
+    const now = Date.now();
+    const zombieId = env.SESSION_STATE.idFromName(`cli-zombie-${crypto.randomUUID()}`);
+    await seedLegacyState(zombieId);
+
+    const liveId = env.SESSION_STATE.idFromName(`cli-live-${crypto.randomUUID()}`);
+    await env.SESSION_STATE.get(liveId).run(
+      [{ op: "put", key: "k", value: "keep", ttlMs: 3_600_000 }],
+      now,
+    );
+
+    const auth = await serviceToken(SERVICE_ADMIN);
+    let listCalls = 0;
+    let pruneCalls = 0;
+    const seenHeaders: Headers[] = [];
+    const seenRedirects: Array<RequestInit["redirect"]> = [];
+    const sleeps: number[] = [];
+
+    const summary = await pruneSessionState({
+      accountId: "acct",
+      namespaceId: "ns",
+      cfToken: "cf-tok",
+      dryRun: false,
+      baseUrl: "https://commissary.test",
+      accessJwt: "jwt-from-cloudflared",
+      batchSize: 1,
+      concurrency: 1,
+      log: () => {},
+      sleepImpl: async (ms) => {
+        sleeps.push(ms);
+      },
+      fetchImpl: async (url, init) => {
+        if (url.startsWith("https://api.cloudflare.com/")) {
+          listCalls++;
+
+          if (listCalls === 1) {
+            return new Response("rate limited", {
+              status: 429,
+              headers: { "retry-after": "1" },
+            });
+          }
+
+          if (listCalls === 2) {
+            return Response.json({
+              success: true,
+              result: [
+                { id: zombieId.toString(), hasStoredData: true },
+                { id: hexId(99), hasStoredData: false },
+              ],
+              result_info: { cursor: "page-2" },
+            });
+          }
+
+          expect(url).toContain("cursor=page-2");
+
+          // Cloudflare returns JSON `null` for `cursor` on the final page.
+          return Response.json({
+            success: true,
+            result: [{ id: liveId.toString(), hasStoredData: true }],
+            result_info: { cursor: null },
+          });
+        }
+
+        pruneCalls++;
+        seenHeaders.push(new Headers(init?.headers));
+        seenRedirects.push(init?.redirect);
+
+        if (pruneCalls === 1) return new Response("unavailable", { status: 503 });
+
+        return await harness.call(ROUTE, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: init?.body ?? null,
+          auth,
+        });
+      },
+    });
+
+    expect(summary).toMatchObject({
+      pages: 2,
+      listed: 3,
+      withStoredData: 2,
+      checked: 2,
+      deleted: 1,
+      active: 1,
+      failed: 0,
+    });
+    expect(summary.nextCursor).toBeUndefined();
+    expect(sleeps).toEqual([1000, 500]);
+    expect(seenHeaders[0]?.get("cf-access-token")).toBe("jwt-from-cloudflared");
+    expect(seenHeaders[0]?.get("Cf-Access-Jwt-Assertion")).toBeNull();
+    expect(seenRedirects.every((mode) => mode === "manual")).toBe(true);
+    expect(await tablesOf(env.SESSION_STATE.get(zombieId))).toEqual([]);
+    expect(await tablesOf(env.SESSION_STATE.get(liveId))).toEqual([
+      "session_state_chunks",
+      "session_state_entries",
+    ]);
+  });
+
+  it("caps API page limit to remaining --max-objects so resume cursor never skips objects", async () => {
+    const requestedLimits: string[] = [];
+
+    const summary = await pruneSessionState({
+      accountId: "acct",
+      namespaceId: "ns",
+      cfToken: "cf-tok",
+      dryRun: true,
+      baseUrl: "",
+      maxObjects: 2,
+      log: () => {},
+      fetchImpl: async (url) => {
+        const parsed = new URL(url);
+        requestedLimits.push(parsed.searchParams.get("limit") ?? "");
+
+        return Response.json({
+          success: true,
+          result: [
+            { id: hexId(1), hasStoredData: true },
+            { id: hexId(2), hasStoredData: true },
+          ],
+          result_info: { cursor: "exact-next-cursor" },
+        });
+      },
+    });
+
+    expect(requestedLimits).toEqual(["2"]);
+    expect(summary).toMatchObject({
+      pages: 1,
+      listed: 2,
+      withStoredData: 2,
+      checked: 0,
+      nextCursor: "exact-next-cursor",
+    });
+  });
+
+  it("sends service-token headers and fails cleanly on a 302 Access redirect", async () => {
+    let sentHeaders: Headers | undefined;
+
+    await expect(
+      pruneSessionState({
+        accountId: "acct",
+        namespaceId: "ns",
+        cfToken: "cf-tok",
+        dryRun: false,
+        baseUrl: "https://commissary.test",
+        accessClientId: "cid.access",
+        accessClientSecret: "secret",
+        log: () => {},
+        fetchImpl: async (url, init) => {
+          if (url.startsWith("https://api.cloudflare.com/")) {
+            return Response.json({
+              success: true,
+              result: [{ id: hexId(1), hasStoredData: true }],
+              result_info: { cursor: null },
+            });
+          }
+
+          sentHeaders = new Headers(init?.headers);
+
+          return new Response(null, {
+            status: 302,
+            headers: { Location: "https://team.cloudflareaccess.com/cdn-cgi/access/login" },
+          });
+        },
+      }),
+    ).rejects.toThrow("Prune endpoint failed (302)");
+
+    expect(sentHeaders?.get("CF-Access-Client-Id")).toBe("cid.access");
+    expect(sentHeaders?.get("CF-Access-Client-Secret")).toBe("secret");
   });
 });

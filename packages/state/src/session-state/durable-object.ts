@@ -55,6 +55,16 @@ export class SessionState extends DurableObject<StateObjectEnv> {
     return next;
   }
 
+  #runSync<T>(work: () => T): T {
+    try {
+      return this.ctx.storage.transactionSync(work);
+    } catch (error) {
+      this.#table = undefined;
+      this.#engine = undefined;
+      throw error;
+    }
+  }
+
   /**
    * Executes `ops` atomically and in order. `now` is the caller's clock (Effect `Clock`, so tests control it);
    * results are positional.
@@ -63,15 +73,7 @@ export class SessionState extends DurableObject<StateObjectEnv> {
     const { results, shouldRegister } = await this.#serial(async () => {
       const { table, engine } = this.#getEngine();
       const hadTables = table.hasTables();
-      let batchResults: StateResult[];
-
-      try {
-        batchResults = this.ctx.storage.transactionSync(() => engine.run(ops, now));
-      } catch (error) {
-        this.#table = undefined;
-        this.#engine = undefined;
-        throw error;
-      }
+      const batchResults = this.#runSync(() => engine.run(ops, now));
 
       this.#lastGeneration = Math.max(this.#lastGeneration, engine.lastGeneration());
       const next = engine.nextExpiry();
@@ -141,17 +143,7 @@ export class SessionState extends DurableObject<StateObjectEnv> {
     return await this.#serial(async () => {
       const bytesBefore = this.ctx.storage.sql.databaseSize;
       const { table, engine } = this.#getEngine();
-      let next: number | undefined;
-
-      if (table.hasTables()) {
-        try {
-          next = this.ctx.storage.transactionSync(() => engine.sweep(now));
-        } catch (error) {
-          this.#table = undefined;
-          this.#engine = undefined;
-          throw error;
-        }
-      }
+      const next = table.hasTables() ? this.#runSync(() => engine.sweep(now)) : undefined;
 
       this.#armedAt = undefined;
 
@@ -187,16 +179,15 @@ export class SessionState extends DurableObject<StateObjectEnv> {
     await this.ctx.storage.deleteAll();
   }
 
-  async #ensureAlarm(next: number, wroteExpiry: boolean): Promise<void> {
+  /** Aligns the alarm to `next`: exact match when `exactSync` is true, or only if missing/later on read paths. */
+  async #ensureAlarm(next: number, exactSync: boolean): Promise<void> {
     if (this.#armedAt === undefined) {
       const existing = await this.ctx.storage.getAlarm();
 
       if (existing !== null) this.#armedAt = existing;
     }
 
-    if (
-      wroteExpiry ? next !== this.#armedAt : this.#armedAt === undefined || this.#armedAt > next
-    ) {
+    if (exactSync ? next !== this.#armedAt : this.#armedAt === undefined || this.#armedAt > next) {
       await this.ctx.storage.setAlarm(next);
       this.#armedAt = next;
     }

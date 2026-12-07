@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Backfill-prunes stale/orphaned `SessionState` Durable Objects in a deployed Commissary stage.
+ * Backfill-prunes stale/orphaned `SessionState` Durable Objects in a deployed self-hosted Commissary stage.
  *
  * Enumerates Durable Object IDs in the `SessionState` namespace via the Cloudflare REST API
  * (`GET /accounts/:accountId/workers/durable_objects/namespaces/:namespaceId/objects`), filters to objects with
@@ -11,14 +11,16 @@
  * Usage:
  *   CLOUDFLARE_API_TOKEN=… \
  *   CLOUDFLARE_ACCOUNT_ID=… \
- *   DO_NAMESPACE_ID=50a5e11e265e4f4da70f63cf737a0113 \
+ *   DO_NAMESPACE_ID=… \
  *   COMMISSARY_BASE_URL=https://commissary.example.com \
  *   CF_ACCESS_CLIENT_ID=… \
  *   CF_ACCESS_CLIENT_SECRET=… \
  *   node tools/prune-session-state.ts [--dry-run] [--batch-size 50] [--concurrency 4] [--max-objects N] [--cursor C]
  *
- * Alternatively, pass `CF_ACCESS_JWT` (from `cloudflared access token`) instead of `CF_ACCESS_CLIENT_ID`/`SECRET`.
+ * Alternatively, pass `CF_ACCESS_JWT` (from `cloudflared access token -app=https://<app host>`, sent in
+ * `cf-access-token` per `docs/ACCESS.md`) instead of `CF_ACCESS_CLIENT_ID`/`SECRET`.
  */
+import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { Option, Schema } from "effect";
 
@@ -32,7 +34,7 @@ const CfListResponse = Schema.Struct({
   result: Schema.optional(Schema.Array(CfObjectEntry)),
   result_info: Schema.optional(
     Schema.Struct({
-      cursor: Schema.optional(Schema.String),
+      cursor: Schema.optional(Schema.NullOr(Schema.String)),
     }),
   ),
 });
@@ -60,7 +62,7 @@ const PAGE_LIMIT = 1000;
 
 const MAX_RETRIES = 4;
 
-const sleep = (ms: number): Promise<void> =>
+const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
@@ -78,29 +80,6 @@ const positiveInt = (
     throw new Error(`${name} must be an integer between 1 and ${max}`);
 
   return parsed;
-};
-
-const fetchWithRetry = async (url: string, init: RequestInit): Promise<Response> => {
-  let attempt = 0;
-
-  for (;;) {
-    attempt++;
-    const response = await fetch(url, init);
-
-    if (response.status !== 429 && response.status < 500) return response;
-
-    if (attempt >= MAX_RETRIES) return response;
-
-    const retryAfter = Number.parseFloat(response.headers.get("retry-after") ?? "");
-
-    const delayMs =
-      Number.isFinite(retryAfter) && retryAfter > 0
-        ? Math.min(30_000, Math.ceil(retryAfter * 1000))
-        : Math.min(10_000, 500 * 2 ** (attempt - 1));
-
-    await response.body?.cancel();
-    await sleep(delayMs);
-  }
 };
 
 const chunk = <T>(items: ReadonlyArray<T>, size: number): ReadonlyArray<ReadonlyArray<T>> => {
@@ -136,6 +115,240 @@ const runWithConcurrency = async <T, R>(
   return results;
 };
 
+export interface PruneSweepOptions {
+  readonly accountId: string;
+  readonly namespaceId: string;
+  readonly cfToken: string;
+  readonly dryRun: boolean;
+  readonly baseUrl: string;
+  readonly accessClientId?: string;
+  readonly accessClientSecret?: string;
+  readonly accessJwt?: string;
+  readonly batchSize?: number;
+  readonly concurrency?: number;
+  readonly maxObjects?: number;
+  readonly cursor?: string | undefined;
+  readonly fetchImpl?: (input: string, init?: RequestInit) => Promise<Response>;
+  readonly sleepImpl?: (ms: number) => Promise<void>;
+  readonly log?: (line: string) => void;
+}
+
+export interface PruneSweepSummary {
+  readonly pages: number;
+  readonly listed: number;
+  readonly withStoredData: number;
+  readonly checked: number;
+  readonly deleted: number;
+  readonly active: number;
+  readonly failed: number;
+  readonly bytesReclaimed: number;
+  readonly nextCursor?: string;
+}
+
+interface PageResult {
+  readonly objects: ReadonlyArray<CfObjectEntry>;
+  readonly nextCursor?: string;
+}
+
+export const pruneSessionState = async (options: PruneSweepOptions): Promise<PruneSweepSummary> => {
+  const fetchFn = options.fetchImpl ?? ((url, init) => fetch(url, init));
+  const sleepFn = options.sleepImpl ?? defaultSleep;
+  const log = options.log ?? ((line) => process.stdout.write(`${line}\n`));
+
+  const batchSize = options.batchSize ?? 50;
+  const concurrency = options.concurrency ?? 4;
+  const maxObjects = options.maxObjects ?? Number.POSITIVE_INFINITY;
+  const baseUrl = options.baseUrl.replace(/\/+$/, "");
+  const accessJwt = (options.accessJwt ?? "").trim();
+  const accessClientId = (options.accessClientId ?? "").trim();
+  const accessClientSecret = (options.accessClientSecret ?? "").trim();
+
+  const fetchWithRetry = async (url: string, init: RequestInit): Promise<Response> => {
+    let attempt = 0;
+
+    for (;;) {
+      attempt++;
+      const response = await fetchFn(url, init);
+
+      if (response.status !== 429 && response.status < 500) return response;
+
+      if (attempt >= MAX_RETRIES) return response;
+
+      const retryAfter = Number.parseFloat(response.headers.get("retry-after") ?? "");
+
+      const delayMs =
+        Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(30_000, Math.ceil(retryAfter * 1000))
+          : Math.min(10_000, 500 * 2 ** (attempt - 1));
+
+      await response.body?.cancel();
+      await sleepFn(delayMs);
+    }
+  };
+
+  const listPage = async (cursor: string | undefined, limit: number): Promise<PageResult> => {
+    const params = new URLSearchParams({ limit: String(limit) });
+
+    if (cursor !== undefined && cursor !== "") params.set("cursor", cursor);
+
+    const url = `${CF_API_BASE}/accounts/${encodeURIComponent(options.accountId)}/workers/durable_objects/namespaces/${encodeURIComponent(options.namespaceId)}/objects?${params.toString()}`;
+
+    const response = await fetchWithRetry(url, {
+      headers: {
+        Authorization: `Bearer ${options.cfToken}`,
+        Accept: "application/json",
+      },
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`Cloudflare API list failed (${response.status}): ${text.slice(0, 400)}`);
+    }
+
+    const parsed = decodeCfList(await response.json());
+
+    if (Option.isNone(parsed) || !parsed.value.success || parsed.value.result === undefined) {
+      throw new Error("Cloudflare API returned an unexpected Durable Objects list payload");
+    }
+
+    const nextCursor = parsed.value.result_info?.cursor;
+
+    if (nextCursor !== undefined && nextCursor !== null && nextCursor !== "")
+      return { objects: parsed.value.result, nextCursor };
+
+    return { objects: parsed.value.result };
+  };
+
+  const pruneBatch = async (ids: ReadonlyArray<string>): Promise<PruneReply> => {
+    const headers = new Headers({
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    });
+
+    if (accessJwt !== "") {
+      headers.set("cf-access-token", accessJwt);
+    } else {
+      headers.set("CF-Access-Client-Id", accessClientId);
+      headers.set("CF-Access-Client-Secret", accessClientSecret);
+    }
+
+    const response = await fetchWithRetry(`${baseUrl}/v9/management/platform/session-state/prune`, {
+      method: "POST",
+      headers,
+      redirect: "manual",
+      body: JSON.stringify({ ids }),
+    });
+
+    if (!response.ok) {
+      const text = await response.text();
+      throw new Error(`Prune endpoint failed (${response.status}): ${text.slice(0, 400)}`);
+    }
+
+    const parsed = decodePruneReply(await response.json());
+
+    if (Option.isNone(parsed)) throw new Error("Prune endpoint returned an unexpected JSON shape");
+
+    return parsed.value;
+  };
+
+  let cursor = options.cursor;
+  let pages = 0;
+  let listed = 0;
+  let withStoredData = 0;
+  let checked = 0;
+  let deleted = 0;
+  let active = 0;
+  let failed = 0;
+  let bytesReclaimed = 0;
+  let lastNextCursor: string | undefined;
+
+  for (;;) {
+    // Cap the Cloudflare list page size to the remaining `--max-objects` budget so every returned object is processed
+    // and `nextCursor` always points cleanly to the first unprocessed object.
+    const remainingCap = maxObjects - withStoredData;
+
+    if (remainingCap <= 0) break;
+
+    const pageLimit = Number.isFinite(remainingCap)
+      ? Math.min(PAGE_LIMIT, Math.max(1, Math.trunc(remainingCap)))
+      : PAGE_LIMIT;
+
+    const page = await listPage(cursor, pageLimit);
+    pages++;
+    listed += page.objects.length;
+
+    const storedIds: string[] = [];
+
+    for (const entry of page.objects) {
+      if (entry.hasStoredData) storedIds.push(entry.id);
+    }
+
+    withStoredData += storedIds.length;
+
+    if (!options.dryRun && storedIds.length > 0) {
+      const batches = chunk(storedIds, batchSize);
+      const replies = await runWithConcurrency(batches, concurrency, pruneBatch);
+
+      for (const reply of replies) {
+        checked += reply.checked;
+        deleted += reply.deleted;
+        active += reply.active;
+        failed += reply.failed;
+        bytesReclaimed += reply.bytes_reclaimed;
+      }
+    }
+
+    lastNextCursor = page.nextCursor;
+    const mib = (bytesReclaimed / (1024 * 1024)).toFixed(2);
+
+    log(
+      `page=${pages} listed=${listed} stored=${withStoredData}` +
+        (options.dryRun
+          ? ""
+          : ` checked=${checked} deleted=${deleted} active=${active} failed=${failed} reclaimed=${mib}MiB`) +
+        (page.nextCursor === undefined ? "" : ` nextCursor=${page.nextCursor}`),
+    );
+
+    if (page.nextCursor === undefined || page.objects.length === 0 || withStoredData >= maxObjects)
+      break;
+    cursor = page.nextCursor;
+  }
+
+  const finalMiB = (bytesReclaimed / (1024 * 1024)).toFixed(2);
+
+  log(
+    `done (${options.dryRun ? "dry-run" : "prune"}): pages=${pages} listed=${listed} withStoredData=${withStoredData}` +
+      (options.dryRun
+        ? ""
+        : ` checked=${checked} deleted=${deleted} active=${active} failed=${failed} bytesReclaimed=${bytesReclaimed} (${finalMiB} MiB)`),
+  );
+
+  if (lastNextCursor !== undefined) {
+    return {
+      pages,
+      listed,
+      withStoredData,
+      checked,
+      deleted,
+      active,
+      failed,
+      bytesReclaimed,
+      nextCursor: lastNextCursor,
+    };
+  }
+
+  return {
+    pages,
+    listed,
+    withStoredData,
+    checked,
+    deleted,
+    active,
+    failed,
+    bytesReclaimed,
+  };
+};
+
 const printHelp = (): void => {
   process.stdout.write(
     [
@@ -154,16 +367,11 @@ const printHelp = (): void => {
       "Environment:",
       "  CLOUDFLARE_API_TOKEN                         Required (Workers Scripts: Read)",
       "  CF_ACCESS_CLIENT_ID + CF_ACCESS_CLIENT_SECRET  Platform-admin Access service token",
-      "  CF_ACCESS_JWT                                Alternative: platform-admin Access JWT",
+      "  CF_ACCESS_JWT                                Alternative: cloudflared access token (cf-access-token)",
       "",
     ].join("\n"),
   );
 };
-
-interface PageResult {
-  readonly objects: ReadonlyArray<CfObjectEntry>;
-  readonly nextCursor?: string;
-}
 
 const main = async (): Promise<void> => {
   const { values } = parseArgs({
@@ -189,11 +397,7 @@ const main = async (): Promise<void> => {
   const dryRun = values["dry-run"];
   const accountId = (values["account-id"] ?? process.env["CLOUDFLARE_ACCOUNT_ID"] ?? "").trim();
   const namespaceId = (values["namespace-id"] ?? process.env["DO_NAMESPACE_ID"] ?? "").trim();
-
-  const baseUrl = (values["base-url"] ?? process.env["COMMISSARY_BASE_URL"] ?? "")
-    .trim()
-    .replace(/\/+$/, "");
-
+  const baseUrl = (values["base-url"] ?? process.env["COMMISSARY_BASE_URL"] ?? "").trim();
   const cfToken = (process.env["CLOUDFLARE_API_TOKEN"] ?? "").trim();
   const accessClientId = (process.env["CF_ACCESS_CLIENT_ID"] ?? "").trim();
   const accessClientSecret = (process.env["CF_ACCESS_CLIENT_SECRET"] ?? "").trim();
@@ -223,134 +427,25 @@ const main = async (): Promise<void> => {
     }
   }
 
-  const listPage = async (cursor: string | undefined): Promise<PageResult> => {
-    const params = new URLSearchParams({ limit: String(PAGE_LIMIT) });
+  const summary = await pruneSessionState({
+    accountId,
+    namespaceId,
+    cfToken,
+    dryRun,
+    baseUrl,
+    accessClientId,
+    accessClientSecret,
+    accessJwt,
+    batchSize,
+    concurrency,
+    maxObjects,
+    cursor: values.cursor,
+  });
 
-    if (cursor !== undefined && cursor !== "") params.set("cursor", cursor);
-
-    const url = `${CF_API_BASE}/accounts/${encodeURIComponent(accountId)}/workers/durable_objects/namespaces/${encodeURIComponent(namespaceId)}/objects?${params.toString()}`;
-
-    const response = await fetchWithRetry(url, {
-      headers: {
-        Authorization: `Bearer ${cfToken}`,
-        Accept: "application/json",
-      },
-    });
-
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Cloudflare API list failed (${response.status}): ${text.slice(0, 400)}`);
-    }
-
-    const parsed = decodeCfList(await response.json());
-
-    if (Option.isNone(parsed) || !parsed.value.success || parsed.value.result === undefined) {
-      throw new Error("Cloudflare API returned an unexpected Durable Objects list payload");
-    }
-
-    const nextCursor = parsed.value.result_info?.cursor;
-
-    if (nextCursor !== undefined && nextCursor !== "")
-      return { objects: parsed.value.result, nextCursor };
-
-    return { objects: parsed.value.result };
-  };
-
-  const pruneBatch = async (ids: ReadonlyArray<string>): Promise<PruneReply> => {
-    const headers = new Headers({
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    });
-
-    if (accessJwt !== "") {
-      headers.set("Cf-Access-Jwt-Assertion", accessJwt);
-    } else {
-      headers.set("CF-Access-Client-Id", accessClientId);
-      headers.set("CF-Access-Client-Secret", accessClientSecret);
-    }
-
-    const response = await fetchWithRetry(`${baseUrl}/v9/management/platform/session-state/prune`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ ids }),
-    });
-
-    if (!response.ok) {
-      const text = await response.text();
-      throw new Error(`Prune endpoint failed (${response.status}): ${text.slice(0, 400)}`);
-    }
-
-    const parsed = decodePruneReply(await response.json());
-
-    if (Option.isNone(parsed)) throw new Error("Prune endpoint returned an unexpected JSON shape");
-
-    return parsed.value;
-  };
-
-  let cursor = values.cursor;
-  let pages = 0;
-  let totalListed = 0;
-  let totalWithStoredData = 0;
-  let totalChecked = 0;
-  let totalDeleted = 0;
-  let totalActive = 0;
-  let totalFailed = 0;
-  let totalBytesReclaimed = 0;
-
-  for (;;) {
-    const page = await listPage(cursor);
-    pages++;
-    totalListed += page.objects.length;
-
-    let storedIds = page.objects.filter((entry) => entry.hasStoredData).map((entry) => entry.id);
-    const remainingCap = maxObjects - totalWithStoredData;
-
-    if (storedIds.length > remainingCap) storedIds = storedIds.slice(0, remainingCap);
-    totalWithStoredData += storedIds.length;
-
-    if (!dryRun && storedIds.length > 0) {
-      const batches = chunk(storedIds, batchSize);
-      const replies = await runWithConcurrency(batches, concurrency, pruneBatch);
-
-      for (const reply of replies) {
-        totalChecked += reply.checked;
-        totalDeleted += reply.deleted;
-        totalActive += reply.active;
-        totalFailed += reply.failed;
-        totalBytesReclaimed += reply.bytes_reclaimed;
-      }
-    }
-
-    const mib = (totalBytesReclaimed / (1024 * 1024)).toFixed(2);
-
-    process.stdout.write(
-      `page=${pages} listed=${totalListed} stored=${totalWithStoredData}` +
-        (dryRun
-          ? ""
-          : ` checked=${totalChecked} deleted=${totalDeleted} active=${totalActive} failed=${totalFailed} reclaimed=${mib}MiB`) +
-        (page.nextCursor === undefined ? "" : ` nextCursor=${page.nextCursor}`) +
-        "\n",
-    );
-
-    if (
-      page.nextCursor === undefined ||
-      page.objects.length === 0 ||
-      totalWithStoredData >= maxObjects
-    )
-      break;
-    cursor = page.nextCursor;
-  }
-
-  const finalMiB = (totalBytesReclaimed / (1024 * 1024)).toFixed(2);
-
-  process.stdout.write(
-    `done (${dryRun ? "dry-run" : "prune"}): pages=${pages} listed=${totalListed} withStoredData=${totalWithStoredData}` +
-      (dryRun
-        ? "\n"
-        : ` checked=${totalChecked} deleted=${totalDeleted} active=${totalActive} failed=${totalFailed} bytesReclaimed=${totalBytesReclaimed} (${finalMiB} MiB)\n`),
-  );
-
-  if (totalFailed > 0) process.exitCode = 1;
+  if (summary.failed > 0) process.exitCode = 1;
 };
 
-await main();
+const isDirectEntry =
+  process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href;
+
+if (isDirectEntry) await main();

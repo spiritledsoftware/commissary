@@ -7,10 +7,12 @@ import {
   MAX_TTL_MS,
   MemoryStateTable,
   MIN_TTL_MS,
+  SqliteStateTable,
   StateEngine,
   type StateOp,
   type StateResult,
 } from "../src/index.ts";
+import { alarmOf, tablesOf } from "./testing.ts";
 
 type Run = (ops: StateOp[], now: number) => Promise<StateResult[]>;
 
@@ -24,6 +26,31 @@ const durable = (): Run => {
   const stub = env.SESSION_STATE.getByName(`contract-${crypto.randomUUID()}`);
 
   return async (ops, now) => await stub.run(ops, now);
+};
+
+const stubFor = () => env.SESSION_STATE.getByName(`do-${crypto.randomUUID()}`);
+
+const dbSizeOf = (stub: DurableObjectStub<import("../src/index.ts").SessionState>) =>
+  runInDurableObject(stub, (_instance, state) => state.storage.sql.databaseSize);
+
+const seedSchema = (sql: SqlStorage, withSize = false): void => {
+  const sizeCol = withSize ? ", size INTEGER NOT NULL DEFAULT 0" : "";
+  sql.exec(
+    `CREATE TABLE session_state_entries (
+       key TEXT PRIMARY KEY,
+       generation INTEGER NOT NULL,
+       expires_at INTEGER NOT NULL,
+       chunks INTEGER NOT NULL${sizeCol}
+     )`,
+  );
+  sql.exec(
+    `CREATE TABLE session_state_chunks (
+       key TEXT NOT NULL,
+       seq INTEGER NOT NULL,
+       data TEXT NOT NULL,
+       PRIMARY KEY (key, seq)
+     ) WITHOUT ROWID`,
+  );
 };
 
 // A base time near the real clock: the Durable Object arms an alarm at the earliest expiry and must not fire it.
@@ -231,56 +258,6 @@ describe.each([
     expect(await values(T0 + 20_000)).toEqual(["1"]);
   });
 
-  it("bounds total stored characters: expired ones go first, then oldest writes; newest write survives", async () => {
-    const run = makeRun();
-
-    await run([{ op: "put", key: "a", value: "12345", ttlMs: HOUR, maxTotalChars: 10 }], T0);
-    await run([{ op: "put", key: "b", value: "67890", ttlMs: HOUR, maxTotalChars: 10 }], T0 + 1);
-    await run([{ op: "put", key: "c", value: "abcde", ttlMs: HOUR, maxTotalChars: 10 }], T0 + 2);
-
-    expect((await run([{ op: "get", key: "a" }], T0 + 3))[0]).toEqual({
-      status: "ok",
-      generation: 0,
-    });
-    expect((await run([{ op: "get", key: "b" }], T0 + 3))[0]).toMatchObject({ value: "67890" });
-    expect((await run([{ op: "get", key: "c" }], T0 + 3))[0]).toMatchObject({ value: "abcde" });
-
-    // A single write larger than maxTotalChars evicts earlier entries and survives itself.
-    await run(
-      [{ op: "put", key: "huge", value: "0123456789abcdef", ttlMs: HOUR, maxTotalChars: 10 }],
-      T0 + 4,
-    );
-    expect((await run([{ op: "get", key: "b" }], T0 + 5))[0]).toEqual({
-      status: "ok",
-      generation: 0,
-    });
-    expect((await run([{ op: "get", key: "c" }], T0 + 5))[0]).toEqual({
-      status: "ok",
-      generation: 0,
-    });
-    expect((await run([{ op: "get", key: "huge" }], T0 + 5))[0]).toMatchObject({
-      value: "0123456789abcdef",
-    });
-
-    // Expired entries are purged before live ones are evicted to satisfy maxTotalChars.
-    const other = makeRun();
-    await other([{ op: "put", key: "live", value: "12345", ttlMs: HOUR, maxTotalChars: 10 }], T0);
-    await other(
-      [{ op: "put", key: "short", value: "67890", ttlMs: MIN_TTL_MS, maxTotalChars: 10 }],
-      T0 + 1,
-    );
-    await other(
-      [{ op: "put", key: "new", value: "abcde", ttlMs: HOUR, maxTotalChars: 10 }],
-      T0 + 2 * MIN_TTL_MS,
-    );
-    expect((await other([{ op: "get", key: "live" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
-      value: "12345",
-    });
-    expect((await other([{ op: "get", key: "new" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
-      value: "abcde",
-    });
-  });
-
   it("rejects empty keys", async () => {
     const run = makeRun();
     expect(await run([{ op: "put", key: "", value: "x", ttlMs: HOUR }], T0)).toEqual([
@@ -289,19 +266,71 @@ describe.each([
   });
 });
 
-const userTables = (stub: DurableObjectStub<import("../src/index.ts").SessionState>) =>
-  runInDurableObject(stub, (_instance, state) =>
-    state.storage.sql
-      .exec<{ [column: string]: SqlStorageValue; name: string }>(
-        "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'session_state_%' ORDER BY name",
-      )
-      .toArray()
-      .map((row) => row.name),
+const memoryBounded = (limit: number): Run => {
+  const engine = new StateEngine(new MemoryStateTable(), 0, limit);
+
+  return async (ops, now) => engine.run(ops, now);
+};
+
+const sqliteBounded = (limit: number): Run => {
+  const stub = stubFor();
+
+  return async (ops, now) =>
+    await runInDurableObject(stub, (_instance, state) =>
+      new StateEngine(new SqliteStateTable(state.storage.sql), 0, limit).run(ops, now),
+    );
+};
+
+describe("StateEngine total-character bound", () => {
+  it.each([
+    ["memory", memoryBounded],
+    ["sqlite", sqliteBounded],
+  ])(
+    "evicts expired entries first, then oldest writes; newest write survives (%s)",
+    async (_name, makeBounded) => {
+      const run = makeBounded(10);
+
+      await run([{ op: "put", key: "a", value: "12345", ttlMs: HOUR }], T0);
+      await run([{ op: "put", key: "b", value: "67890", ttlMs: HOUR }], T0 + 1);
+      await run([{ op: "put", key: "c", value: "abcde", ttlMs: HOUR }], T0 + 2);
+
+      expect((await run([{ op: "get", key: "a" }], T0 + 3))[0]).toEqual({
+        status: "ok",
+        generation: 0,
+      });
+      expect((await run([{ op: "get", key: "b" }], T0 + 3))[0]).toMatchObject({ value: "67890" });
+      expect((await run([{ op: "get", key: "c" }], T0 + 3))[0]).toMatchObject({ value: "abcde" });
+
+      // A single write larger than the cap evicts earlier entries and survives itself.
+      await run([{ op: "put", key: "huge", value: "0123456789abcdef", ttlMs: HOUR }], T0 + 4);
+      expect((await run([{ op: "get", key: "b" }], T0 + 5))[0]).toEqual({
+        status: "ok",
+        generation: 0,
+      });
+      expect((await run([{ op: "get", key: "c" }], T0 + 5))[0]).toEqual({
+        status: "ok",
+        generation: 0,
+      });
+      expect((await run([{ op: "get", key: "huge" }], T0 + 5))[0]).toMatchObject({
+        value: "0123456789abcdef",
+      });
+
+      // Expired entries are purged before live ones are evicted.
+      const other = makeBounded(10);
+      await other([{ op: "put", key: "live", value: "12345", ttlMs: HOUR }], T0);
+      await other([{ op: "put", key: "short", value: "67890", ttlMs: MIN_TTL_MS }], T0 + 1);
+      await other([{ op: "put", key: "new", value: "abcde", ttlMs: HOUR }], T0 + 2 * MIN_TTL_MS);
+      expect((await other([{ op: "get", key: "live" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
+        value: "12345",
+      });
+      expect((await other([{ op: "get", key: "new" }], T0 + 2 * MIN_TTL_MS))[0]).toMatchObject({
+        value: "abcde",
+      });
+    },
   );
+});
 
 describe("SessionState Durable Object", () => {
-  const stubFor = () => env.SESSION_STATE.getByName(`do-${crypto.randomUUID()}`);
-
   it("keeps instances apart and survives values larger than a SQLite row", async () => {
     const a = stubFor();
     const b = stubFor();
@@ -320,14 +349,11 @@ describe("SessionState Durable Object", () => {
     const stub = stubFor();
     await stub.run([{ op: "put", key: "early", value: "e", ttlMs: 60_000 }], T0);
     await stub.run([{ op: "put", key: "late", value: "l", ttlMs: HOUR }], T0);
-    const alarm = await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
-    expect(alarm).toBe(T0 + 60_000);
+    expect(await alarmOf(stub)).toBe(T0 + 60_000);
 
     // The sweep drops the expired entry, keeps the live one and re-arms for it.
     await runInDurableObject(stub, (instance) => instance.sweep(T0 + 61_000));
-    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
-      T0 + HOUR,
-    );
+    expect(await alarmOf(stub)).toBe(T0 + HOUR);
     expect((await stub.run([{ op: "get", key: "early" }], T0 + 30_000))[0]).toEqual({
       status: "ok",
       generation: 0,
@@ -338,9 +364,7 @@ describe("SessionState Durable Object", () => {
 
     // Once nothing is left the instance deletes its storage (and the alarm) and keeps working afterwards.
     await runInDurableObject(stub, (instance) => instance.sweep(T0 + 2 * HOUR));
-    expect(
-      await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await alarmOf(stub)).toBeNull();
     expect(await stub.run([{ op: "get", key: "late" }], T0 + 2 * HOUR)).toEqual([
       { status: "ok", generation: 0 },
     ]);
@@ -376,8 +400,9 @@ describe("SessionState Durable Object", () => {
     ).toBe("conflict");
   });
 
-  it("allocates no SQLite tables or alarm on cache-miss reads, deletes, or rejected writes", async () => {
+  it("allocates no SQLite tables, pages, or alarm on cache-miss reads, deletes, or rejected writes", async () => {
     const stub = stubFor();
+    const emptySize = await dbSizeOf(stub);
 
     expect(await stub.run([{ op: "get", key: "missing" }], T0)).toEqual([
       { status: "ok", generation: 0 },
@@ -392,104 +417,77 @@ describe("SessionState Durable Object", () => {
       { status: "rejected", reason: "invalid" },
     ]);
 
-    expect(await userTables(stub)).toEqual([]);
-    expect(
-      await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await tablesOf(stub)).toEqual([]);
+    expect(await dbSizeOf(stub)).toBe(emptySize);
+    expect(await alarmOf(stub)).toBeNull();
   });
 
-  it("leaves no SQLite tables behind after sweep() or wipe()", async () => {
+  it("leaves no SQLite tables or pages behind after sweep() or wipe()", async () => {
     const swept = stubFor();
+    const emptySize = await dbSizeOf(swept);
     await swept.run([{ op: "put", key: "k", value: "v", ttlMs: 60_000 }], T0);
-    expect(await userTables(swept)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await tablesOf(swept)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await dbSizeOf(swept)).toBeGreaterThan(emptySize);
 
     await runInDurableObject(swept, (instance) => instance.sweep(T0 + 61_000));
-    expect(await userTables(swept)).toEqual([]);
-    expect(
-      await runInDurableObject(swept, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await tablesOf(swept)).toEqual([]);
+    expect(await dbSizeOf(swept)).toBe(emptySize);
+    expect(await alarmOf(swept)).toBeNull();
 
     const wiped = stubFor();
     await wiped.run([{ op: "put", key: "k", value: "v", ttlMs: HOUR }], T0);
-    expect(await userTables(wiped)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await tablesOf(wiped)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await dbSizeOf(wiped)).toBeGreaterThan(emptySize);
 
     await wiped.wipe();
-    expect(await userTables(wiped)).toEqual([]);
-    expect(
-      await runInDurableObject(wiped, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await tablesOf(wiped)).toEqual([]);
+    expect(await dbSizeOf(wiped)).toBe(emptySize);
+    expect(await alarmOf(wiped)).toBeNull();
   });
 
   it("destroys SQLite storage immediately when delete or lazy expiry empties the last entry", async () => {
     const deleted = stubFor();
+    const emptySize = await dbSizeOf(deleted);
     await deleted.run([{ op: "put", key: "k", value: "v", ttlMs: HOUR }], T0);
-    expect(await userTables(deleted)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await tablesOf(deleted)).toEqual(["session_state_chunks", "session_state_entries"]);
+    expect(await dbSizeOf(deleted)).toBeGreaterThan(emptySize);
 
     await deleted.run([{ op: "delete", key: "k" }], T0 + 1);
-    expect(await userTables(deleted)).toEqual([]);
-    expect(
-      await runInDurableObject(deleted, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await tablesOf(deleted)).toEqual([]);
+    expect(await dbSizeOf(deleted)).toBe(emptySize);
+    expect(await alarmOf(deleted)).toBeNull();
 
     const expired = stubFor();
     await expired.run([{ op: "put", key: "k", value: "v", ttlMs: 10_000 }], T0);
+    expect(await dbSizeOf(expired)).toBeGreaterThan(emptySize);
     expect(await expired.run([{ op: "get", key: "k" }], T0 + 10_000)).toEqual([
       { status: "ok", generation: 0 },
     ]);
-    expect(await userTables(expired)).toEqual([]);
-    expect(
-      await runInDurableObject(expired, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await tablesOf(expired)).toEqual([]);
+    expect(await dbSizeOf(expired)).toBe(emptySize);
+    expect(await alarmOf(expired)).toBeNull();
   });
 
   it("prunes legacy empty tables without recreating them and migrates legacy live tables on write", async () => {
     const zombie = stubFor();
+    const emptySize = await dbSizeOf(zombie);
     // Simulate a pre-fix zombie DO: legacy schema (no `size` column), zero rows, no alarm.
     await runInDurableObject(zombie, (_instance, state) => {
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_entries (
-           key TEXT PRIMARY KEY,
-           generation INTEGER NOT NULL,
-           expires_at INTEGER NOT NULL,
-           chunks INTEGER NOT NULL
-         )`,
-      );
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_chunks (
-           key TEXT NOT NULL,
-           seq INTEGER NOT NULL,
-           data TEXT NOT NULL,
-           PRIMARY KEY (key, seq)
-         ) WITHOUT ROWID`,
-      );
+      seedSchema(state.storage.sql, false);
     });
 
     const outcome = await zombie.prune(T0);
     expect(outcome.deleted).toBe(true);
     expect(outcome.remaining).toBe(0);
     expect(outcome.nextExpiry).toBeNull();
-    expect(outcome.bytesBefore).toBeGreaterThan(0);
-    expect(await userTables(zombie)).toEqual([]);
+    expect(outcome.bytesBefore).toBeGreaterThan(emptySize);
+    expect(await tablesOf(zombie)).toEqual([]);
+    expect(await dbSizeOf(zombie)).toBe(emptySize);
 
     // Legacy DO with a live row (no `size` column): prune preserves it and re-arms its alarm, and a later write migrates `size`.
     const legacyLive = stubFor();
     await runInDurableObject(legacyLive, (_instance, state) => {
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_entries (
-           key TEXT PRIMARY KEY,
-           generation INTEGER NOT NULL,
-           expires_at INTEGER NOT NULL,
-           chunks INTEGER NOT NULL
-         )`,
-      );
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_chunks (
-           key TEXT NOT NULL,
-           seq INTEGER NOT NULL,
-           data TEXT NOT NULL,
-           PRIMARY KEY (key, seq)
-         ) WITHOUT ROWID`,
-      );
+      seedSchema(state.storage.sql, false);
       state.storage.sql.exec(
         "INSERT INTO session_state_entries (key, generation, expires_at, chunks) VALUES ('old', 1, ?, 1)",
         T0 + HOUR,
@@ -501,15 +499,15 @@ describe("SessionState Durable Object", () => {
 
     const kept = await legacyLive.prune(T0 + 1_000);
     expect(kept).toMatchObject({ deleted: false, remaining: 1, nextExpiry: T0 + HOUR });
-    expect(
-      await runInDurableObject(legacyLive, (_instance, state) => state.storage.getAlarm()),
-    ).toBe(T0 + HOUR);
+    expect(await alarmOf(legacyLive)).toBe(T0 + HOUR);
 
-    // Writing a second key migrates the `size` column and enforces maxTotalChars against the backfilled legacy row.
-    await legacyLive.run(
-      [{ op: "put", key: "new", value: "abcdef", ttlMs: HOUR, maxTotalChars: 10 }],
-      T0 + 2_000,
-    );
+    // Writing through a size-bounded engine migrates `size` and enforces the cap against the backfilled legacy row.
+    await runInDurableObject(legacyLive, (_instance, state) => {
+      new StateEngine(new SqliteStateTable(state.storage.sql), 0, 10).run(
+        [{ op: "put", key: "new", value: "abcdef", ttlMs: HOUR }],
+        T0 + 2_000,
+      );
+    });
     expect((await legacyLive.run([{ op: "get", key: "old" }], T0 + 2_000))[0]).toEqual({
       status: "ok",
       generation: 0,
@@ -524,23 +522,7 @@ describe("SessionState Durable Object", () => {
 
     // Seed a non-empty instance directly in SQLite with no alarm set (simulating a cold-started DO with a lost alarm).
     await runInDurableObject(stub, (_instance, state) => {
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_entries (
-           key TEXT PRIMARY KEY,
-           generation INTEGER NOT NULL,
-           expires_at INTEGER NOT NULL,
-           chunks INTEGER NOT NULL,
-           size INTEGER NOT NULL DEFAULT 0
-         )`,
-      );
-      state.storage.sql.exec(
-        `CREATE TABLE session_state_chunks (
-           key TEXT NOT NULL,
-           seq INTEGER NOT NULL,
-           data TEXT NOT NULL,
-           PRIMARY KEY (key, seq)
-         ) WITHOUT ROWID`,
-      );
+      seedSchema(state.storage.sql, true);
       state.storage.sql.exec(
         "INSERT INTO session_state_entries (key, generation, expires_at, chunks, size) VALUES ('k', 1, ?, 1, 1)",
         T0 + HOUR,
@@ -550,16 +532,12 @@ describe("SessionState Durable Object", () => {
       );
     });
 
-    expect(
-      await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm()),
-    ).toBeNull();
+    expect(await alarmOf(stub)).toBeNull();
 
     // A read-only `get` discovers the live entry and restores the missing expiry alarm.
     expect((await stub.run([{ op: "get", key: "k" }], T0 + 1_000))[0]).toMatchObject({
       value: "v",
     });
-    expect(await runInDurableObject(stub, (_instance, state) => state.storage.getAlarm())).toBe(
-      T0 + HOUR,
-    );
+    expect(await alarmOf(stub)).toBe(T0 + HOUR);
   });
 });
