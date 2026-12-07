@@ -15,6 +15,7 @@
     "stacks",
     "tools/sync-models-dev-catalog.ts",
     "tools/sync-integrations-sh-catalog.ts",
+    "tools/prune-session-state.ts",
     "tools/oxlint/boundaries",
     "tools/vitest"
   ]

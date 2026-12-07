@@ -67,3 +67,16 @@ export const MAX_TTL_MS = 7 * 24 * 3_600_000;
 
 /** Longest accepted value (UTF-16 units); the Go caches cap entries at 16 MiB. */
 export const MAX_VALUE_CHARS = 20 * 1024 * 1024;
+
+/** Upper bound of total value UTF-16 units kept in one `SessionState` instance (oldest writes evicted beyond it). */
+export const MAX_INSTANCE_CHARS = 32 * 1024 * 1024;
+
+/** Outcome of sweeping one `SessionState` Durable Object (`SessionState.prune`). */
+export interface SessionPruneResult {
+  /** True when the instance had no live entries left and its storage and alarm were deleted. */
+  readonly deleted: boolean;
+  /** Earliest remaining expiry in epoch milliseconds (`null` when empty and deleted). */
+  readonly nextExpiry: number | null;
+  /** SQLite `databaseSize` in bytes before the sweep. */
+  readonly bytesBefore: number;
+}

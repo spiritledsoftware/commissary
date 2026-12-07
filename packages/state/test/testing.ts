@@ -61,6 +61,61 @@ export const alarmOf = <O extends Rpc.DurableObjectBranded>(
 ): Promise<number | null> =>
   runInDurableObject(stub, (_instance, state) => state.storage.getAlarm());
 
+/** Seeds `SessionState`'s SQLite tables (legacy schema without `size` by default) directly, for migration/prune tests. */
+export const seedSessionStateTables = (
+  sql: SqlStorage,
+  options: {
+    readonly withSize?: boolean;
+    readonly row?: {
+      readonly key: string;
+      readonly value: string;
+      readonly expiresAt: number;
+    };
+  } = {},
+): void => {
+  const withSize = options.withSize === true;
+  const sizeCol = withSize ? ", size INTEGER NOT NULL DEFAULT 0" : "";
+  sql.exec(
+    `CREATE TABLE session_state_entries (
+       key TEXT PRIMARY KEY,
+       generation INTEGER NOT NULL,
+       expires_at INTEGER NOT NULL,
+       chunks INTEGER NOT NULL${sizeCol}
+     )`,
+  );
+  sql.exec(
+    `CREATE TABLE session_state_chunks (
+       key TEXT NOT NULL,
+       seq INTEGER NOT NULL,
+       data TEXT NOT NULL,
+       PRIMARY KEY (key, seq)
+     ) WITHOUT ROWID`,
+  );
+
+  if (options.row !== undefined) {
+    if (withSize) {
+      sql.exec(
+        "INSERT INTO session_state_entries (key, generation, expires_at, chunks, size) VALUES (?, 1, ?, 1, ?)",
+        options.row.key,
+        options.row.expiresAt,
+        options.row.value.length,
+      );
+    } else {
+      sql.exec(
+        "INSERT INTO session_state_entries (key, generation, expires_at, chunks) VALUES (?, 1, ?, 1)",
+        options.row.key,
+        options.row.expiresAt,
+      );
+    }
+
+    sql.exec(
+      "INSERT INTO session_state_chunks (key, seq, data) VALUES (?, 0, ?)",
+      options.row.key,
+      options.row.value,
+    );
+  }
+};
+
 /**
  * Runs `call` on the stub of a ControlPlane part (`withPart(stub.models(), …)`), then disposes of it, also when `call`
  * fails: a stub of a part the test still holds keeps `evictDurableObject` from finishing, and a pipelined call

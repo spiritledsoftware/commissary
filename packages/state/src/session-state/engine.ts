@@ -8,6 +8,7 @@
  */
 import {
   DEFAULT_MAX_ENTRIES,
+  MAX_INSTANCE_CHARS,
   MAX_TTL_MS,
   MAX_VALUE_CHARS,
   MIN_TTL_MS,
@@ -22,15 +23,24 @@ export interface StateRow {
   readonly expiresAt: number;
 }
 
+export interface TableStats {
+  readonly count: number;
+  readonly totalChars: number;
+}
+
 export interface StateTable {
   get(key: string): StateRow | undefined;
   put(key: string, row: StateRow): void;
   delete(key: string): void;
   count(): number;
+  /** Entry count and total stored UTF-16 units in one read. */
+  stats(): TableStats;
   /** Removes every entry that expired at or before `now`. */
   purgeExpired(now: number): void;
   /** Removes the `count` entries with the lowest generations (the oldest writes). */
   evictOldest(count: number): void;
+  /** Removes the oldest writes until total UTF-16 units is at most `maxChars` (always keeping the newest entry). */
+  evictToChars(maxChars: number): void;
   /** Earliest expiry of any entry. */
   nextExpiry(): number | undefined;
   /** Highest generation in the table (0 when empty). */
@@ -51,6 +61,13 @@ export class MemoryStateTable implements StateTable {
   count(): number {
     return this.rows.size;
   }
+  stats(): TableStats {
+    let totalChars = 0;
+
+    for (const row of this.rows.values()) totalChars += row.value.length;
+
+    return { count: this.rows.size, totalChars };
+  }
   purgeExpired(now: number): void {
     for (const [key, row] of this.rows) if (row.expiresAt <= now) this.rows.delete(key);
   }
@@ -60,6 +77,22 @@ export class MemoryStateTable implements StateTable {
       .slice(0, count);
 
     for (const [key] of oldest) this.rows.delete(key);
+  }
+  evictToChars(maxChars: number): void {
+    let total = this.stats().totalChars;
+
+    if (total <= maxChars || this.rows.size <= 1) return;
+
+    const ordered = [...this.rows.entries()].toSorted((a, b) => a[1].generation - b[1].generation);
+    const maxDrops = ordered.length - 1;
+
+    for (let index = 0; index < maxDrops && total > maxChars; index++) {
+      const entry = ordered[index];
+
+      if (entry === undefined) break;
+      this.rows.delete(entry[0]);
+      total -= entry[1].value.length;
+    }
   }
   nextExpiry(): number | undefined {
     let next: number | undefined;
@@ -85,11 +118,24 @@ const clampTtl = (ttlMs: number): number =>
 
 export class StateEngine {
   readonly #table: StateTable;
+  readonly #maxTotalChars: number;
   #last: number;
 
-  constructor(table: StateTable) {
+  constructor(
+    table: StateTable,
+    initialLastGeneration = 0,
+    maxTotalChars: number = MAX_INSTANCE_CHARS,
+  ) {
     this.#table = table;
-    this.#last = table.maxGeneration();
+    this.#maxTotalChars = Number.isFinite(maxTotalChars)
+      ? Math.min(MAX_INSTANCE_CHARS, Math.max(1, Math.trunc(maxTotalChars)))
+      : MAX_INSTANCE_CHARS;
+    this.#last = Math.max(initialLastGeneration, table.maxGeneration());
+  }
+
+  /** Highest generation allocated or observed so far (survives an empty->deleteAll->repopulate cycle). */
+  lastGeneration(): number {
+    return this.#last;
   }
 
   /**
@@ -192,13 +238,22 @@ export class StateEngine {
 
   /** Drops expired entries first, then the oldest writes; the entry written last always has the highest generation. */
   #enforceBound(maxEntries: number, now: number): void {
-    const limit = Math.max(1, Math.trunc(maxEntries));
+    const entryLimit = Math.max(1, Math.trunc(maxEntries));
+    const current = this.#table.stats();
 
-    if (this.#table.count() <= limit) return;
+    if (current.count <= entryLimit && current.totalChars <= this.#maxTotalChars) return;
     this.#table.purgeExpired(now);
-    const overflow = this.#table.count() - limit;
+    const afterPurge = this.#table.stats();
+    const overflow = afterPurge.count - entryLimit;
 
     if (overflow > 0) this.#table.evictOldest(overflow);
+
+    if (
+      overflow > 0
+        ? this.#table.stats().totalChars > this.#maxTotalChars
+        : afterPurge.totalChars > this.#maxTotalChars
+    )
+      this.#table.evictToChars(this.#maxTotalChars);
   }
 
   /** Alarm work: drops expired entries; returns the next expiry (undefined when the instance is empty). */
