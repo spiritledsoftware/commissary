@@ -10,6 +10,7 @@ import {
   CONTROL_PLANE_PARTS,
   type ControlPlanePart,
   OrgControlPlane,
+  type PartRpcResult,
   type PartRpcValue,
   type StateControlPlane,
 } from "./control-plane.ts";
@@ -21,18 +22,18 @@ import {
   type StubRemote,
 } from "./stub-proxy.ts";
 
+/** A ControlPlane surface exposing plain-data `invokePart`. */
+interface PartInvoker {
+  invokePart(part: string, method: string, args: ReadonlyArray<PartRpcValue>): PartRpcResult;
+}
+
 /**
  * An area's view of an org's ControlPlane carrying parts `P` (plain-data RPC via `invokePart`). Each area's env view
  * (`ModelsControlPlane`, `ToolsControlPlane`, `BillingControlPlane`) extends this so `ControlPlaneStub` exposes typed
  * `stub.<part>().<method>(…)` accessors while raw `DurableObjectStub`s never expose `RpcTarget` part methods.
  */
-export interface ControlPlaneWithParts<P> extends Rpc.DurableObjectBranded {
+export interface ControlPlaneWithParts<P> extends Rpc.DurableObjectBranded, PartInvoker {
   readonly [CONTROL_PLANE_PARTS]: P;
-  invokePart(
-    part: string,
-    method: string,
-    args: ReadonlyArray<PartRpcValue>,
-  ): PartRpcValue | Promise<PartRpcValue | undefined> | undefined;
 }
 
 /** A single area part as the client-side stub wrapper sees it: each method sends one plain-data `invokePart` call. */
@@ -61,15 +62,6 @@ export type ControlPlaneStub<T extends Rpc.DurableObjectBranded = StateControlPl
   DurableObjectStub<T> &
     ControlPlaneStubBrand<T> &
     (T extends { readonly [CONTROL_PLANE_PARTS]: infer P } ? PartAccessors<P> : {});
-
-/** A ControlPlane stub exposing plain-data `invokePart`. */
-interface PartInvoker {
-  invokePart(
-    part: string,
-    method: string,
-    args: ReadonlyArray<PartRpcValue>,
-  ): PartRpcValue | Promise<PartRpcValue | undefined> | undefined;
-}
 
 const hasInvokePart = (stub: StubRemote): stub is StubRemote & PartInvoker =>
   typeof stub["invokePart"] === "function";
@@ -106,9 +98,7 @@ const invokePartOn = (target: StubRemote, part: string, method: string, args: Pa
 
 /** Local client-side proxy representing one ControlPlane area part. */
 interface LocalPartProxy {
-  readonly [method: string]: (
-    ...args: PartRpcValue[]
-  ) => PartRpcValue | Promise<PartRpcValue | undefined> | undefined;
+  readonly [method: string]: (...args: PartRpcValue[]) => PartRpcResult;
 }
 
 /** Lightweight local Proxy for one area part: each method call sends a single `invokePart` RPC call. */
@@ -156,9 +146,6 @@ export const controlPlaneStub = <T extends Rpc.DurableObjectBranded>(
   const wrapped: DurableObjectStub = new Proxy(stub, {
     get: (_target, key) => {
       if (key === "then") return undefined;
-
-      if (key === "parts")
-        throw new TypeError("ControlPlane.parts is internal; reach a part through stub.<part>()");
 
       if (typeof key === "symbol" || STUB_OWN_MEMBERS.has(key) || isObjectMember(key))
         return ownMember(stub, key);

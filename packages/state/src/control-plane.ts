@@ -48,7 +48,7 @@ import {
 } from "./api-keys/store.ts";
 import type { ToolScope } from "@commissary/contract/api-keys";
 import type { StateObjectEnv } from "./env.ts";
-import { INTERNAL_PART_METHODS, type RpcArgument } from "./stub-proxy.ts";
+import type { RpcArgument } from "./stub-proxy.ts";
 import {
   type NewSpendLimit,
   type SpendCredential,
@@ -120,19 +120,39 @@ export const CONTROL_PLANE_PARTS: unique symbol = Symbol("commissary/state/Contr
 /** An opaque argument or result of a ControlPlane part RPC call: plain structured-cloneable data passed untouched. */
 export type PartRpcValue = RpcArgument;
 
+/** Return type of a plain-data ControlPlane part RPC call (`invokePart`). */
+export type PartRpcResult = PartRpcValue | Promise<PartRpcValue | undefined> | undefined;
+
 /** A callable method of an area part reached through {@link OrgControlPlane.invokePart}. */
-type PartRpcMethod = (
-  ...args: PartRpcValue[]
-) => PartRpcValue | Promise<PartRpcValue | undefined> | undefined;
+type PartRpcMethod = (...args: PartRpcValue[]) => PartRpcResult;
 
 /** A part viewed by method name for plain-data RPC dispatch inside the Durable Object. */
 interface PartDispatch {
   readonly [method: string]: PartRpcMethod | undefined;
 }
 
+/**
+ * Views a defined part instance by string method name for runtime `typeof member === "function"` dispatch.
+ *
+ * SAFETY: every area part is an object whose RPC methods are looked up dynamically by name and checked with
+ * `typeof member === "function"` before invocation, after rejecting `INTERNAL_PART_METHODS` and `Object.prototype`.
+ */
 const isPartDispatch = (
   part: ControlPlanePart | undefined,
 ): part is ControlPlanePart & PartDispatch => part !== undefined;
+
+/** Lifecycle methods the org-wide base calls inside the object only; never reachable over RPC (package-internal). */
+export const INTERNAL_PART_METHODS: ReadonlySet<string> = new Set<keyof ControlPlanePart>([
+  "sealPlaintext",
+  "alarm",
+  "wipe",
+  "memberLeft",
+  "teamDeleted",
+  "teamMembersChanged",
+  "apiKeysDeleted",
+  "privateCredentialsChanged",
+  "spendCredentials",
+]);
 
 /**
  * What the org-wide base needs of an area's ControlPlane part, a plain internal class constructed with the base's
@@ -209,7 +229,7 @@ export class OrgControlPlane<P extends ControlPlaneParts> extends DurableObject<
    */
   readonly #wakeUps = new Map<string, number | null>();
   /** The areas' parts, by name: plain internal instances read inside the object; RPC callers go through `invokePart`. */
-  protected readonly parts: P;
+  readonly #parts: P;
   /** Symbol-keyed reference to the areas' parts (ignored by Cloudflare's `Rpc.Provider`, used in-object and for types). */
   readonly [CONTROL_PLANE_PARTS]: P;
   /**
@@ -252,8 +272,8 @@ export class OrgControlPlane<P extends ControlPlaneParts> extends DurableObject<
     for (const [name, make] of Object.entries<(core: OrgCore) => ControlPlanePart>(parts))
       built[name] = make(this.#core(name, transaction));
     // SAFETY: `built` holds one part for each name of `parts`, made by that name's factory.
-    this.parts = built as P;
-    this[CONTROL_PLANE_PARTS] = this.parts;
+    this.#parts = built as P;
+    this[CONTROL_PLANE_PARTS] = this.#parts;
 
     // No call reaches a store before the data key is open; a failure fails every call with the reason until the
     // object restarts (a deploy with a working SECRETS_KEY restarts it).
@@ -294,25 +314,21 @@ export class OrgControlPlane<P extends ControlPlaneParts> extends DurableObject<
   }
 
   #partList(): ReadonlyArray<ControlPlanePart> {
-    return Object.values(this.parts);
+    return Object.values(this.#parts);
   }
 
   /**
    * Invokes `method` on area part `part` with `args` in one plain-data RPC call (no `RpcTarget` stub crosses the
    * Durable Object RPC boundary). Callers reach parts through `controlPlaneOf` / `controlPlaneStub` (`stub.models().x()`).
    */
-  invokePart(
-    part: string,
-    method: string,
-    args: ReadonlyArray<PartRpcValue>,
-  ): PartRpcValue | Promise<PartRpcValue | undefined> | undefined {
-    if (!Object.hasOwn(this.parts, part))
+  invokePart(part: string, method: string, args: ReadonlyArray<PartRpcValue>): PartRpcResult {
+    if (!Object.hasOwn(this.#parts, part))
       throw new TypeError(`unknown ControlPlane part "${part}"`);
 
     if (INTERNAL_PART_METHODS.has(method) || method in Object.prototype)
       throw new TypeError(`${part}.${method} is not a ControlPlane part RPC method`);
 
-    const target = this.parts[part];
+    const target = this.#parts[part];
 
     if (!isPartDispatch(target)) throw new TypeError(`unknown ControlPlane part "${part}"`);
 
@@ -330,7 +346,7 @@ export class OrgControlPlane<P extends ControlPlaneParts> extends DurableObject<
   override async alarm(): Promise<void> {
     const now = Date.now();
 
-    for (const [name, part] of Object.entries(this.parts)) {
+    for (const [name, part] of Object.entries(this.#parts)) {
       const at = this.#wakeUps.get(name);
 
       if (at === undefined || (at !== null && at <= now))
@@ -345,7 +361,7 @@ export class OrgControlPlane<P extends ControlPlaneParts> extends DurableObject<
     let next: number | null = null;
     let unknown = false;
 
-    for (const name of Object.keys(this.parts)) {
+    for (const name of Object.keys(this.#parts)) {
       const at = this.#wakeUps.get(name);
 
       if (at === undefined) unknown = true;

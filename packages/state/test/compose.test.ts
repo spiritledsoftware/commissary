@@ -286,7 +286,6 @@ describe("a ControlPlane composed with area parts", () => {
       "constructor",
       "ctx",
       "env",
-      "parts",
       "started",
     ])
       expect(() =>

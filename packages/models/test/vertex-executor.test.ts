@@ -2,6 +2,7 @@
 // ControlPlane stub, Imagen conversion, native Interactions and the payload-rules-last ordering.
 import { env } from "cloudflare:workers";
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
+import { fakeControlPlaneStub } from "@commissary/state/testing";
 import type { Config } from "../src/config/schema.ts";
 import {
   convertImagenToGeminiResponse,
@@ -98,25 +99,30 @@ describe("vertex service account", () => {
    * Access gate's membership calls reach the real ControlPlane.
    */
   const controlPlane = (ensured: string[], result: (id: string) => Json) => ({
-    getByName: (name: string) => ({
-      admit: async (...args: Parameters<RealStub["admit"]>) =>
-        await env.CONTROL_PLANE.getByName(name).admit(...args),
-      membershipIndex: async () => await env.CONTROL_PLANE.getByName(name).membershipIndex(),
-      markIndexSynced: async (counter: number) =>
-        await env.CONTROL_PLANE.getByName(name).markIndexSynced(counter),
-      models: () => ({
-        ensureFresh: async (id: string) => {
-          ensured.push(id);
+    getByName: (name: string) =>
+      fakeControlPlaneStub(
+        {
+          models: {
+            ensureFresh: async (id: string) => {
+              ensured.push(id);
 
-          return result(id);
+              return result(id);
+            },
+            refreshNow: async () => ({
+              ok: false,
+              error: { code: "not_refreshable", message: "no" },
+              terminal: false,
+            }),
+          },
         },
-        refreshNow: async () => ({
-          ok: false,
-          error: { code: "not_refreshable", message: "no" },
-          terminal: false,
-        }),
-      }),
-    }),
+        {
+          admit: async (...args: Parameters<RealStub["admit"]>) =>
+            await env.CONTROL_PLANE.getByName(name).admit(...args),
+          membershipIndex: async () => await env.CONTROL_PLANE.getByName(name).membershipIndex(),
+          markIndexSynced: async (counter: number) =>
+            await env.CONTROL_PLANE.getByName(name).markIndexSynced(counter),
+        },
+      ),
   });
 
   const mintedCredential = (metadata: JsonObject) => ({

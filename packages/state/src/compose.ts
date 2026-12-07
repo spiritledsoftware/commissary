@@ -15,13 +15,13 @@ import {
   CONTROL_PLANE_PARTS,
   type ControlPlanePart,
   type ControlPlaneParts,
+  INTERNAL_PART_METHODS,
   OrgControlPlane,
   type OrgCore,
   type PartFactories,
   type PartRpcValue,
 } from "./control-plane.ts";
 import type { StateObjectEnv } from "./env.ts";
-import { INTERNAL_PART_METHODS } from "./stub-proxy.ts";
 
 /** How the composed ControlPlane constructs an area's part (`new ModelsPart(ctx, env, core)`). */
 export type PartMaker<E> = (ctx: DurableObjectState, env: E, core: OrgCore) => ControlPlanePart;
@@ -39,7 +39,7 @@ export type ComposedControlPlane<P extends ControlPlaneParts, E> = new (
 ) => OrgControlPlane<P>;
 
 /** What the base sets on each instance (`DurableObject`'s `ctx` and `env`, its own fields): a part's name would collide. */
-const INSTANCE_MEMBERS: ReadonlySet<string> = new Set(["ctx", "env", "parts", "started"]);
+const INSTANCE_MEMBERS: ReadonlySet<string> = new Set(["ctx", "env", "started"]);
 
 /** Owning ControlPlane and part name for a temporary legacy `RpcTarget` wrapper (expand-then-contract bridge). */
 const legacyBindings = new WeakMap<

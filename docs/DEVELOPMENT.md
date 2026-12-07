@@ -277,7 +277,7 @@ are not one atomic step across the reset, as a Spend charge is not either.
   body readers), the retry on a code-update reset (`retryOnCodeUpdate`) and the one `AuthDirectory` adapter, all behind the one export `.`; `./spend` holds
   Spend limits (`src/spend`: model, calendar, store, ledger, the `SpendService` the base owns; pure, so Node.js tests
   import it too); `./testing` holds the workerd test helpers
-  (`tablesOf`, `storedText`, `alarmOf`, `evictControlPlane`, `runInControlPlane`, `ORG_WIDE_TABLES`, and the in-memory Spend book `MemorySpendBook`
+  (`tablesOf`, `storedText`, `alarmOf`, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`, `ORG_WIDE_TABLES`, and the in-memory Spend book `MemorySpendBook`
   with `limit` and `USD`). It reads its bindings through `StateEnv` and its
   classes' settings from `StateObjectEnv`, and may import `@commissary/auth`, `@commissary/core`,
   `@commissary/contract`, `@commissary/json` and `effect` only: nothing from an area's code or `apps/`.
@@ -431,7 +431,7 @@ stays with that Worker.
 - **Shared helpers.** A package whose fixtures or helpers its dependants' tests need exports them as `./testing`
   (`test/testing.ts`), e.g. `@commissary/translation/testing` (the thinking and token fixtures, the structural JSON
   comparison, the golden translator harness), `@commissary/state/testing` (a Durable Object's tables, rows and alarm,
-  the ControlPlane's org-wide tables, `evictControlPlane`, `runInControlPlane`), `@commissary/models/testing` (the pipeline harness, the recording
+  the ControlPlane's org-wide tables, `evictControlPlane`, `runInControlPlane`, `inObjectPart`, `fakeControlPlaneStub`), `@commissary/models/testing` (the pipeline harness, the recording
   `HttpClient`, the ControlPlane and usage helpers, and the constants and modules the Worker's tests seed Models
   with) or `@commissary/billing/testing` (an org's plan and month's count set and read through the part, the free
   usage and ceiling constants, `resetBillingCaches`, `startPayAsYouGo`, a billing provider that answers from memory

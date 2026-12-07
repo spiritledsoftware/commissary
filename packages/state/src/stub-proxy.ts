@@ -1,8 +1,7 @@
 /**
  * Package-internal primitives shared by Durable Object stub proxies (`control-plane-stub.ts`, `code-update-retry.ts`,
- * `dev-state-bridge.ts`) and `ControlPlane` part RPC dispatch (`control-plane.ts`, `compose.ts`).
+ * `dev-state-bridge.ts`).
  */
-import type { ControlPlanePart } from "./control-plane.ts";
 
 /** Members of a Durable Object stub that are the runtime's own (never RPC methods or ControlPlane parts). */
 export const STUB_OWN_MEMBERS: ReadonlySet<string> = new Set(["id", "name", "fetch", "connect"]);
@@ -45,16 +44,3 @@ export const ownMember = (value: StubRemote, key: string | symbol): StubRemote |
 
   return typeof member === "function" ? member.bind(value) : member;
 };
-
-/** Lifecycle methods the org-wide base calls inside the ControlPlane object only; never reachable over RPC. */
-export const INTERNAL_PART_METHODS: ReadonlySet<string> = new Set<keyof ControlPlanePart>([
-  "sealPlaintext",
-  "alarm",
-  "wipe",
-  "memberLeft",
-  "teamDeleted",
-  "teamMembersChanged",
-  "apiKeysDeleted",
-  "privateCredentialsChanged",
-  "spendCredentials",
-]);

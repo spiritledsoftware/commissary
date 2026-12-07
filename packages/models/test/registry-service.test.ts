@@ -16,6 +16,7 @@ import { FakeKv, fakeConfig } from "./support/registry-refresh.ts";
 import { source } from "./support/registry-sources.ts";
 import { thinkingFixture } from "@commissary/translation/testing";
 import { CurrentOrg, GLOBAL_ORG } from "@commissary/core";
+import { fakeControlPlaneStub } from "@commissary/state/testing";
 import { envContext } from "./support/context.ts";
 
 /** An env whose ControlPlane stub serves `sources()`; counts the RPCs. */
@@ -24,16 +25,17 @@ const fakeControlPlane = (sources: () => ReadonlyArray<ModelSource>, calls: { co
     envContext({
       CACHE: new FakeKv() as unknown as KVNamespace,
       CONTROL_PLANE: {
-        getByName: () => ({
-          models: () => ({
-            listModelSources: async () => {
-              calls.count += 1;
+        getByName: () =>
+          fakeControlPlaneStub({
+            models: {
+              listModelSources: async () => {
+                calls.count += 1;
 
-              return sources();
+                return sources();
+              },
+              grantTable: () => ({ version: 1, grants: [], teams: [] }),
             },
-            grantTable: () => ({ version: 1, grants: [], teams: [] }),
           }),
-        }),
       },
     } as unknown as Cloudflare.Env),
   );
