@@ -593,8 +593,8 @@ const filterClauses = (
  * The credential ids `filter.authIndex` stands for in `org` (undefined without an index). A live credential
  * (`filter.liveAuthId`, resolved by the ControlPlane) is used directly, with no D1 read. Otherwise (a deleted
  * credential, or an index that matches nothing) the distinct `auth_id`s of the rows the other filters select are read
- * and indexed: a scan of the `usage_records_auth` index over the filtered range, bounded by the records kept
- * (the org's usage retention period).
+ * and indexed: a scan of the org-scoped index (`usage_records_org_area` / `usage_records_org`) over the filtered range,
+ * bounded by the records kept (the org's usage retention period).
  */
 export const resolveAuthIds = async (
   db: D1Database,
