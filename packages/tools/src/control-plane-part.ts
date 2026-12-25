@@ -452,6 +452,9 @@ const CRON_CONCURRENCY = 4;
 /** How long the cron task gives one build: less than an interactive refresh ({@link LISTING_TIMEOUT}). */
 const CRON_BUILD_TIMEOUT: Duration.Input = "20 seconds";
 
+/** Minimum age of a toolkit's built tool list before the cron task rebuilds it (manual refreshes bypass this). */
+const CRON_REFRESH_MIN_AGE_MS = 24 * 60 * 60_000;
+
 /**
  * A source as a member who only reads the toolkit sees it: the values of its query parameters masked, their names kept,
  * and a parameter without a value (`?<key>`) masked whole, as its name may be the key. The host and the path are shown
@@ -2419,9 +2422,14 @@ export class ToolsPart implements ControlPlanePart {
    */
   async refreshToolLists(policy: OutboundPolicy): Promise<RefreshSummary> {
     const toolkits = this.#store.toolkits();
+    const now = this.#now();
 
-    // A credential that needs sign-in again would only fail.
+    // A credential that needs sign-in again would only fail; a list built less than 24 h ago waits for a later cron
+    // (manual `refreshToolList` bypasses this gate).
     const due = toolkits.filter((toolkit) => {
+      if (toolkit.listBuiltAt !== undefined && now - toolkit.listBuiltAt < CRON_REFRESH_MIN_AGE_MS)
+        return false;
+
       const driver = KIND_DRIVERS[toolkit.kind];
 
       return (
