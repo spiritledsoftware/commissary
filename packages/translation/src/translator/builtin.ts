@@ -4,7 +4,7 @@
  */
 import { registerAntigravityTranslators } from "./antigravity/register.ts";
 import { registerClaudeTranslators } from "./claude/register.ts";
-import { Formats } from "./formats.ts";
+import { type Format, Formats } from "./formats.ts";
 import { registerGeminiTranslators } from "./gemini/register.ts";
 import {
   convertOpenAIRequestToOpenAI,
@@ -12,7 +12,16 @@ import {
 } from "./openai/openai/chat-completions.ts";
 import { registerInteractionsTranslators } from "./interactions/register.ts";
 import { registerOpenAICompatTranslators } from "./openai/register.ts";
-import { TranslatorRegistry } from "./registry.ts";
+import {
+  type RequestEnvelope,
+  type RequestEnvelopeTransform,
+  type RequestTransform,
+  type ResponseContext,
+  type ResponseTransform,
+  type SummaryHooks,
+  type TranslateRequestOptions,
+  TranslatorRegistry,
+} from "./registry.ts";
 import { registerCodexTranslators, registerStandardResponsesRequests } from "./codex/register.ts";
 import { convertClaudeRequestToCodexWithCompat } from "./codex/claude/request.ts";
 import { convertOpenAIRequestToClaudeWithCompat } from "./claude/openai/chat-completions/request.ts";
@@ -61,9 +70,141 @@ export const registerBuiltinTranslators = (registry: TranslatorRegistry): Transl
   return registry;
 };
 
-/** Process-wide registry populated with the built-in translators (immutable after module load). */
-export const builtinTranslators: TranslatorRegistry = registerBuiltinTranslators(
-  new TranslatorRegistry(),
+/**
+ * A `TranslatorRegistry` populated on its first method call instead of at module evaluation, so Worker startup pays
+ * zero registration cost even when bundled into a single chunk (#426).
+ */
+class LazyTranslatorRegistry extends TranslatorRegistry {
+  #initialized = false;
+  readonly #populate: (registry: TranslatorRegistry) => void;
+
+  constructor(populate: (registry: TranslatorRegistry) => void) {
+    super();
+    this.#populate = populate;
+  }
+
+  #ensureInitialized(): void {
+    if (this.#initialized) return;
+    this.#initialized = true;
+    this.#populate(this);
+  }
+
+  override register(
+    client: Format,
+    provider: Format,
+    request: RequestTransform | undefined,
+    response: ResponseTransform,
+  ): this {
+    this.#ensureInitialized();
+
+    return super.register(client, provider, request, response);
+  }
+
+  override registerCompatRequest(
+    client: Format,
+    provider: Format,
+    request: RequestTransform,
+  ): this {
+    this.#ensureInitialized();
+
+    return super.registerCompatRequest(client, provider, request);
+  }
+
+  override registerRequestEnvelope(
+    client: Format,
+    provider: Format,
+    request: RequestEnvelopeTransform,
+  ): this {
+    this.#ensureInitialized();
+
+    return super.registerRequestEnvelope(client, provider, request);
+  }
+
+  override unregister(client: Format, provider: Format): this {
+    this.#ensureInitialized();
+
+    return super.unregister(client, provider);
+  }
+
+  override hasCompatRequestTransformer(client: Format, provider: Format): boolean {
+    this.#ensureInitialized();
+
+    return super.hasCompatRequestTransformer(client, provider);
+  }
+
+  override hasRequestTransformer(client: Format, provider: Format): boolean {
+    this.#ensureInitialized();
+
+    return super.hasRequestTransformer(client, provider);
+  }
+
+  override hasResponseTransformer(client: Format, provider: Format): boolean {
+    this.#ensureInitialized();
+
+    return super.hasResponseTransformer(client, provider);
+  }
+
+  override hasStreamResponseTransformer(client: Format, provider: Format): boolean {
+    this.#ensureInitialized();
+
+    return super.hasStreamResponseTransformer(client, provider);
+  }
+
+  override hasNonStreamResponseTransformer(client: Format, provider: Format): boolean {
+    this.#ensureInitialized();
+
+    return super.hasNonStreamResponseTransformer(client, provider);
+  }
+
+  override translateRequest(
+    client: Format,
+    provider: Format,
+    envelope: RequestEnvelope,
+    hooks?: SummaryHooks,
+    options?: TranslateRequestOptions,
+  ): RequestEnvelope {
+    this.#ensureInitialized();
+
+    return super.translateRequest(client, provider, envelope, hooks, options);
+  }
+
+  override translateStream(
+    client: Format,
+    provider: Format,
+    context: ResponseContext,
+    line: string,
+  ): ReadonlyArray<string> {
+    this.#ensureInitialized();
+
+    return super.translateStream(client, provider, context, line);
+  }
+
+  override translateNonStream(
+    client: Format,
+    provider: Format,
+    context: ResponseContext,
+    body: string,
+  ): string | undefined {
+    this.#ensureInitialized();
+
+    return super.translateNonStream(client, provider, context, body);
+  }
+
+  override translateTokenCount(
+    client: Format,
+    provider: Format,
+    count: number,
+    rawJson: string,
+  ): string {
+    this.#ensureInitialized();
+
+    return super.translateTokenCount(client, provider, count, rawJson);
+  }
+}
+
+/** Process-wide registry populated lazily with the built-in translators on first use. */
+export const builtinTranslators: TranslatorRegistry = new LazyTranslatorRegistry(
+  registerBuiltinTranslators,
 );
 
 /**
@@ -71,6 +212,9 @@ export const builtinTranslators: TranslatorRegistry = registerBuiltinTranslators
  * (no default `reasoning.effort`, `include` or `store`; `temperature` and `top_p` pass through). Only the GitHub
  * Copilot executor's Responses route uses it (Go: helps/copilot_translation.go, `CopilotTranslationRegistry`).
  */
-export const standardResponsesTranslators: TranslatorRegistry = registerStandardResponsesRequests(
-  registerBuiltinTranslators(new TranslatorRegistry()),
+export const standardResponsesTranslators: TranslatorRegistry = new LazyTranslatorRegistry(
+  (registry) => {
+    registerBuiltinTranslators(registry);
+    registerStandardResponsesRequests(registry);
+  },
 );

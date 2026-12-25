@@ -6,26 +6,9 @@
  * executors in {@link makeExecutorRegistry}.
  */
 import { Context, Effect, Layer } from "effect";
-import { makeAntigravityExecutor } from "./antigravity/executor.ts";
-import { makeClaudeExecutor } from "./claude/executor.ts";
-import { makeCodexExecutor } from "./codex/executor.ts";
-import { makeCopilotExecutor } from "./copilot/executor.ts";
-import { makeDevinExecutor } from "./devin/executor.ts";
-import {
-  makeGeminiExecutor,
-  makeGeminiInteractionsExecutor,
-  makeVertexExecutor,
-} from "./gemini/index.ts";
 import { withProviderKeyScope } from "./helps/oauth-scope.ts";
-import { makeKimiExecutor } from "./kimi/executor.ts";
-import { makeMetaExecutor } from "./meta/executor.ts";
-import { makeOpenAICompatExecutor } from "./openai-compat/executor.ts";
-import { makeOpenCodeExecutor } from "./opencode/executor.ts";
 import { OPENCODE_GO, OPENCODE_ZEN } from "./opencode/providers.ts";
-import { makeSystemOneExecutor } from "./systemone/executor.ts";
 import { SUBQ, TYPESAFE } from "./systemone/providers.ts";
-import { SYSTEM_ONE_SPECS } from "./systemone/specs.ts";
-import { makeXaiExecutor } from "./xai/executor.ts";
 import { EntryOnlyFormats } from "@commissary/translation/formats";
 import { type ExecutionError, notImplemented } from "./errors.ts";
 import type { ExecutorOptions, ProviderExecutor } from "./types.ts";
@@ -33,8 +16,8 @@ import type { ExecutorOptions, ProviderExecutor } from "./types.ts";
 export class ExecutorRegistry extends Context.Service<
   ExecutorRegistry,
   {
-    /** The executor for a credential's provider key, if any. */
-    readonly get: (provider: string) => ProviderExecutor | undefined;
+    /** The executor for a credential's provider key, if any (loaded lazily on first use). */
+    readonly get: (provider: string) => Effect.Effect<ProviderExecutor | undefined>;
   }
 >()("commissary/executor/ExecutorRegistry") {
   static readonly layer = Layer.sync(ExecutorRegistry, () =>
@@ -45,25 +28,63 @@ export class ExecutorRegistry extends Context.Service<
 const isOpenAICompatProvider = (provider: string): boolean =>
   provider === "openai-compatibility" || provider.startsWith("openai-compatible-");
 
-/** Fixed provider keys (one executor each). */
-const FIXED_EXECUTORS = new Map<string, () => ProviderExecutor>([
-  ["antigravity", makeAntigravityExecutor],
-  ["codex", makeCodexExecutor],
-  ["xai", makeXaiExecutor],
-  ["claude", makeClaudeExecutor],
-  ["gemini", makeGeminiExecutor],
-  ["gemini-interactions", makeGeminiInteractionsExecutor],
-  ["vertex", makeVertexExecutor],
-  ["devin", makeDevinExecutor],
-  ["copilot", () => makeCopilotExecutor()],
-  ["meta", makeMetaExecutor],
-  ["kimi", makeKimiExecutor],
-  ["kimi-ai", makeKimiExecutor],
-  [OPENCODE_ZEN, () => makeOpenCodeExecutor(OPENCODE_ZEN)],
-  [OPENCODE_GO, () => makeOpenCodeExecutor(OPENCODE_GO)],
-  [TYPESAFE, () => makeSystemOneExecutor(SYSTEM_ONE_SPECS[TYPESAFE])],
-  [SUBQ, () => makeSystemOneExecutor(SYSTEM_ONE_SPECS[SUBQ])],
+/**
+ * Fixed provider keys -> dynamic executor loaders (one chunk per provider slice so cold Worker startup does not
+ * compile or evaluate unused provider executors; #426).
+ */
+const FIXED_EXECUTOR_LOADERS = new Map<string, () => Promise<ProviderExecutor>>([
+  [
+    "antigravity",
+    async () => (await import("./antigravity/executor.ts")).makeAntigravityExecutor(),
+  ],
+  ["codex", async () => (await import("./codex/executor.ts")).makeCodexExecutor()],
+  ["xai", async () => (await import("./xai/executor.ts")).makeXaiExecutor()],
+  ["claude", async () => (await import("./claude/executor.ts")).makeClaudeExecutor()],
+  ["gemini", async () => (await import("./gemini/index.ts")).makeGeminiExecutor()],
+  [
+    "gemini-interactions",
+    async () => (await import("./gemini/index.ts")).makeGeminiInteractionsExecutor(),
+  ],
+  ["vertex", async () => (await import("./gemini/index.ts")).makeVertexExecutor()],
+  ["devin", async () => (await import("./devin/executor.ts")).makeDevinExecutor()],
+  ["copilot", async () => (await import("./copilot/executor.ts")).makeCopilotExecutor()],
+  ["meta", async () => (await import("./meta/executor.ts")).makeMetaExecutor()],
+  ["kimi", async () => (await import("./kimi/executor.ts")).makeKimiExecutor()],
+  ["kimi-ai", async () => (await import("./kimi/executor.ts")).makeKimiExecutor()],
+  [
+    OPENCODE_ZEN,
+    async () => (await import("./opencode/executor.ts")).makeOpenCodeExecutor(OPENCODE_ZEN),
+  ],
+  [
+    OPENCODE_GO,
+    async () => (await import("./opencode/executor.ts")).makeOpenCodeExecutor(OPENCODE_GO),
+  ],
+  [
+    TYPESAFE,
+    async () => {
+      const [{ makeSystemOneExecutor }, { SYSTEM_ONE_SPECS }] = await Promise.all([
+        import("./systemone/executor.ts"),
+        import("./systemone/specs.ts"),
+      ]);
+
+      return makeSystemOneExecutor(SYSTEM_ONE_SPECS[TYPESAFE]);
+    },
+  ],
+  [
+    SUBQ,
+    async () => {
+      const [{ makeSystemOneExecutor }, { SYSTEM_ONE_SPECS }] = await Promise.all([
+        import("./systemone/executor.ts"),
+        import("./systemone/specs.ts"),
+      ]);
+
+      return makeSystemOneExecutor(SYSTEM_ONE_SPECS[SUBQ]);
+    },
+  ],
 ]);
+
+const loadOpenAICompatExecutor = async (key: string): Promise<ProviderExecutor> =>
+  (await import("./openai-compat/executor.ts")).makeOpenAICompatExecutor(key);
 
 /**
  * Provider keys whose executor serves System One requests (ADR 0032): TypeSafe, SubQ and OpenCode Zen (its `systemone`
@@ -95,23 +116,49 @@ const withoutSystemOne = (executor: ProviderExecutor): ProviderExecutor => {
 
 export const makeExecutorRegistry = () => {
   const cache = new Map<string, ProviderExecutor>();
+  const pending = new Map<string, Promise<ProviderExecutor>>();
+
+  const load = (
+    key: string,
+    loader: () => Promise<ProviderExecutor>,
+  ): Promise<ProviderExecutor> => {
+    const inFlight = pending.get(key);
+
+    if (inFlight !== undefined) return inFlight;
+
+    const promise = loader()
+      .then((base) => {
+        const executor = SYSTEM_ONE_EXECUTORS.has(key) ? base : withoutSystemOne(base);
+        // `ForAPIKey` (oauth_scope_executor.go): provider-key credentials see the config without OAuth-only settings.
+        const scoped = withProviderKeyScope(key, executor);
+        cache.set(key, scoped);
+        pending.delete(key);
+
+        return scoped;
+      })
+      .catch((error) => {
+        pending.delete(key);
+
+        throw error;
+      });
+
+    pending.set(key, promise);
+
+    return promise;
+  };
 
   return {
-    get: (provider: string): ProviderExecutor | undefined => {
-      const key = provider.trim().toLowerCase();
-      const cached = cache.get(key);
+    get: (provider: string): Effect.Effect<ProviderExecutor | undefined> =>
+      Effect.suspend(() => {
+        const key = provider.trim().toLowerCase();
+        const cached = cache.get(key);
 
-      if (cached !== undefined) return cached;
-      const fixed = FIXED_EXECUTORS.get(key);
+        if (cached !== undefined) return Effect.succeed(cached);
+        const fixed = FIXED_EXECUTOR_LOADERS.get(key);
 
-      if (fixed === undefined && !isOpenAICompatProvider(key)) return undefined;
-      const base = fixed === undefined ? makeOpenAICompatExecutor(key) : fixed();
-      const executor = SYSTEM_ONE_EXECUTORS.has(key) ? base : withoutSystemOne(base);
-      // `ForAPIKey` (oauth_scope_executor.go): provider-key credentials see the config without OAuth-only settings.
-      const scoped = withProviderKeyScope(key, executor);
-      cache.set(key, scoped);
+        if (fixed === undefined && !isOpenAICompatProvider(key)) return Effect.succeed(undefined);
 
-      return scoped;
-    },
+        return Effect.promise(() => load(key, fixed ?? (() => loadOpenAICompatExecutor(key))));
+      }),
   };
 };
