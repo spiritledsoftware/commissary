@@ -52,7 +52,7 @@ updates:
       sandbox:
         patterns: ["@cloudflare/computer", "just-bash"]
       cloudflare:
-        patterns: ["alchemy", "@distilled.cloud/*", "@cloudflare/*", "wrangler"]
+        patterns: ["alchemy", "@alchemy.run/*", "@distilled.cloud/*", "@cloudflare/*", "wrangler"]
       git-hooks:
         patterns: ["@commitlint/*"]
       minor-and-patch:

@@ -53,7 +53,7 @@ overrides:
 
 patchedDependencies:
   # A Container application attached to an existing Durable Object class (docs/DEVELOPMENT.md, "Dependency notes").
-  "@alchemy.run/cloudflare@2.0.0-beta.85": patches/@alchemy.run__cloudflare@2.0.0-beta.85.patch
+  "@alchemy.run/cloudflare@2.0.0-beta.88": patches/@alchemy.run__cloudflare@2.0.0-beta.88.patch
 
 # Leave a release a day before installing it, against packages hijacked and republished.
 minimumReleaseAge: 1440

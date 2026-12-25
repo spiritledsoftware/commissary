@@ -1,10 +1,9 @@
 diff --git a/lib/Containers/DurableObjectApplication.js b/lib/Containers/DurableObjectApplication.js
-index 776d8b751d189973d50d50850c44bbf66ed6d428..bed8e78f58ae295698a7967e8785898e521861c0 100644
 --- a/lib/Containers/DurableObjectApplication.js
 +++ b/lib/Containers/DurableObjectApplication.js
-@@ -170,7 +170,12 @@ export const LiveDurableObjectApplicationProvider = () => Provider.succeed(Durab
-         // 2. Ensure
-         if (!application) {
+@@ -197,7 +197,12 @@
+             // Durable Objects and their storage stay where they are.
+             yield* releaseFleetApplication(accountId, durableObjects.namespaceId, session);
              yield* session.note(`Creating container application ${name}...`);
 -            application = yield* retryNamespacePropagation(Containers.createDurableObjectContainerApplication({
 +            // Patched (commissary): attaching containers to a Durable Object class whose namespace already exists
@@ -16,7 +15,7 @@ index 776d8b751d189973d50d50850c44bbf66ed6d428..bed8e78f58ae295698a7967e8785898e
                  accountId,
                  name,
                  schedulingPolicy: "durable_object",
-@@ -182,7 +187,18 @@ export const LiveDurableObjectApplicationProvider = () => Provider.succeed(Durab
+@@ -209,7 +214,18 @@
                          : {}),
                  },
                  observability: settings.observability,
@@ -37,12 +36,11 @@ index 776d8b751d189973d50d50850c44bbf66ed6d428..bed8e78f58ae295698a7967e8785898e
          yield* assertServesNamespace(application);
          // 3. Sync declared settings and reset settings no Container declares anymore.
 diff --git a/src/Containers/DurableObjectApplication.ts b/src/Containers/DurableObjectApplication.ts
-index 3174998ff84a2db3602fb4f52b7a7cc6435f9393..e947e98935e59c1f6dcf8cf99758a39982695efb 100644
 --- a/src/Containers/DurableObjectApplication.ts
 +++ b/src/Containers/DurableObjectApplication.ts
-@@ -292,7 +292,13 @@ export const LiveDurableObjectApplicationProvider = () =>
-       // 2. Ensure
-       if (!application) {
+@@ -336,7 +336,13 @@
+         // Durable Objects and their storage stay where they are.
+         yield* releaseFleetApplication(accountId, durableObjects.namespaceId, session);
          yield* session.note(`Creating container application ${name}...`);
 -        application = yield* retryNamespacePropagation(
 +        // Patched (commissary): attaching containers to a Durable Object class whose namespace already exists
@@ -55,7 +53,7 @@ index 3174998ff84a2db3602fb4f52b7a7cc6435f9393..e947e98935e59c1f6dcf8cf99758a399
            Containers.createDurableObjectContainerApplication({
              accountId,
              name,
-@@ -306,7 +312,23 @@ export const LiveDurableObjectApplicationProvider = () =>
+@@ -350,7 +356,23 @@
              },
              observability: settings.observability,
            }),
