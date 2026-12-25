@@ -2,9 +2,11 @@
 // lists with full names, classes and stable ids, the rules that keep full names unique (ADR 0037), overrides keyed by
 // stable id, the cron refresh and what goes when a member leaves, an upstream session ages or the org is deleted.
 import { env } from "cloudflare:test";
+import { type Duration, Effect } from "effect";
+import { TestClock } from "effect/testing";
 import { describe, expect, it } from "vite-plus/test";
 import { controlPlaneStub } from "@commissary/state";
-import { runInControlPlane } from "@commissary/state/testing";
+import { inObjectPart, runInControlPlane } from "@commissary/state/testing";
 import type { AddToolkitInput } from "../src/control-plane-part.ts";
 import { TOOLS_TABLES } from "../src/toolkits/store.ts";
 import { fakeMcpServer, serveFakeMcpServers } from "./support/mcp-server.ts";
@@ -29,6 +31,23 @@ const plane = async () => {
   await stub.setMembershipSettings({ privateCredentials: true, privateToolkits: true });
 
   return stub;
+};
+
+/** Same as {@link plane}, with its Tools part driven by a `TestClock`. */
+const planeWithClock = async () => {
+  const stub = await plane();
+  const clock = await Effect.runPromise(Effect.scoped(TestClock.make()));
+
+  await Effect.runPromise(clock.setTime(Date.now()));
+  await runInControlPlane(stub, (instance) => inObjectPart(instance, "tools").useClock(clock));
+
+  return {
+    stub,
+    clock: {
+      adjust: (duration: Duration.Input) => Effect.runPromise(clock.adjust(duration)),
+      now: () => clock.currentTimeMillisUnsafe(),
+    },
+  };
 };
 
 /** A unique origin per server, so tests never share one. */
@@ -329,5 +348,80 @@ describe("what goes", () => {
     expect(
       (await tables()).filter((name) => (TOOLS_TABLES as ReadonlyArray<string>).includes(name)),
     ).toEqual([]);
+  });
+});
+
+describe("cron tool list refresh", () => {
+  it("skips toolkits built less than 24 h ago, rebuilds after 24 h, and keeps manual refresh immediate", async () => {
+    const serverA = fakeMcpServer(`${origin()}/mcp`, { tools: [{ name: "t1" }] });
+    const serverB = fakeMcpServer(`${origin()}/mcp`, { tools: [{ name: "b1" }] });
+    const { stub, clock } = await planeWithClock();
+
+    const alpha = await add(stub, ADMIN, orgToolkit(serverA.url, "alpha"));
+    const beta = await add(stub, ALICE, privateToolkit(serverB.url, "beta"));
+
+    const totalChanges = () =>
+      runInControlPlane(
+        stub,
+        (_instance, state) =>
+          state.storage.sql.exec<{ n: number }>(`SELECT total_changes() AS n`).one().n,
+      );
+
+    // Advance 24 h from initial add so cron run 1 is due for both toolkits.
+    await clock.adjust("24 hours");
+    serverA.tools = [{ name: "t1" }, { name: "t2" }];
+
+    const run1 = await stub.tools().refreshToolLists(POLICY);
+
+    expect(run1).toEqual({ built: 2, failed: 0, skipped: 0 });
+    expect((await toolsOf(stub, ADMIN, alpha.id)).map((tool) => tool.upstream_name)).toEqual([
+      "t1",
+      "t2",
+    ]);
+
+    const fetchesAfterRun1 = { a: serverA.requests.length, b: serverB.requests.length };
+    const changesAfterRun1 = await totalChanges();
+
+    // Cron run 2 three hours later skips both: 0 upstream fetches and 0 DB deletes/inserts.
+    await clock.adjust("3 hours");
+    serverA.tools = [{ name: "t1" }, { name: "t2" }, { name: "t3" }];
+
+    const run2 = await stub.tools().refreshToolLists(POLICY);
+
+    expect(run2).toEqual({ built: 0, failed: 0, skipped: 2 });
+    expect(serverA.requests.length).toBe(fetchesAfterRun1.a);
+    expect(serverB.requests.length).toBe(fetchesAfterRun1.b);
+    expect(await totalChanges()).toBe(changesAfterRun1);
+
+    // Manual refresh bypasses the 24 h cron gate and rebuilds immediately.
+    const manual = await stub.tools().refreshToolList(ADMIN, alpha.id, POLICY);
+
+    expect(manual.ok).toBe(true);
+    expect(serverA.requests.length).toBeGreaterThan(fetchesAfterRun1.a);
+    expect(serverB.requests.length).toBe(fetchesAfterRun1.b);
+    expect((await toolsOf(stub, ADMIN, alpha.id)).map((tool) => tool.upstream_name)).toEqual([
+      "t1",
+      "t2",
+      "t3",
+    ]);
+
+    // 21 h later: beta is 24 h past run 1 (rebuilds), alpha is 21 h past manual refresh (skips).
+    await clock.adjust("21 hours");
+    serverB.tools = [{ name: "b1" }, { name: "b2" }];
+
+    const run3 = await stub.tools().refreshToolLists(POLICY);
+
+    expect(run3).toEqual({ built: 1, failed: 0, skipped: 1 });
+    expect((await toolsOf(stub, ALICE, beta.id)).map((tool) => tool.upstream_name)).toEqual([
+      "b1",
+      "b2",
+    ]);
+
+    // 3 h later: alpha is now 24 h past its manual refresh (rebuilds), beta is 3 h past run 3 (skips).
+    await clock.adjust("3 hours");
+
+    const run4 = await stub.tools().refreshToolLists(POLICY);
+
+    expect(run4).toEqual({ built: 1, failed: 0, skipped: 1 });
   });
 });
