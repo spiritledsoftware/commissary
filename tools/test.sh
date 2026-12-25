@@ -6,8 +6,8 @@
 # workerd processes at once; locally each package's Vitest also caps workers to cores / packages
 # (tools/vitest/test-workers.ts), while CI keeps Vitest's default workers so each runner saturates all 4 vCPUs.
 # For CI's 3-way sharding (`--shard=1/3`, `--shard=2/3`, `--shard=3/3` as the sole argument), hybrid sharding splits
-# the 2 largest workerd packages (`apps/app`, `packages/models`) across all 3 shards with `--shard=N/3`, then
-# partitions the remaining packages across shards 1–3 so the other 5 workerd packages each boot once instead of 3
+# the 3 heaviest workerd packages (`apps/app`, `packages/models`, `apps/api`) across all 3 shards with `--shard=N/3`,
+# then partitions the remaining packages across shards 1–3 so the other 4 workerd packages each boot once instead of 3
 # times; any new workspace package under apps/* or packages/* automatically lands in shard 3.
 # Usage: pnpm run test [<vitest arguments>]
 set -eu
@@ -26,8 +26,8 @@ if [ "$#" -eq 1 ]; then
   --shard=1/3 | --shard=2/3 | --shard=3/3)
     shard="${1#--shard=}"
     shard="${shard%/3}"
-    # Shard the 2 heaviest workerd packages across all 3 runners first.
-    pnpm exec vp run --filter ./apps/app --filter ./packages/models \
+    # Shard the 3 heaviest workerd packages across all 3 runners first.
+    pnpm exec vp run --filter ./apps/app --filter ./packages/models --filter ./apps/api \
       --parallel --concurrency-limit "$packages" test "$1"
 
     # Run the remaining packages partitioned by shard (1 boot per workerd package).
@@ -35,13 +35,13 @@ if [ "$#" -eq 1 ]; then
     for dir in apps/* packages/*; do
       [ -f "$dir/package.json" ] || continue
       case "$dir" in
-      apps/app | packages/models)
+      apps/app | packages/models | apps/api)
         continue
         ;;
-      apps/api | packages/core | packages/json | packages/auth)
+      packages/tools | packages/core | packages/json | packages/auth)
         owner=1
         ;;
-      packages/tools | packages/state)
+      packages/state | packages/billing)
         owner=2
         ;;
       *)
