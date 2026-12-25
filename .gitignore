@@ -32,3 +32,4 @@ AGENTS.override.md
 
 # impeccable question-loop runtime state (decisions and surfaces are committed)
 .impeccable/questions/
+offrig.local.toml

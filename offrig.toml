@@ -1,0 +1,23 @@
+[env]
+setup = """
+mise use -g node@24
+mise reshim
+"""
+
+[deps]
+lockfiles = ["pnpm-lock.yaml", "pnpm-workspace.yaml"]
+command = "CI=1 pnpm install --frozen-lockfile"
+
+[sync]
+remote_only = ["dist", ".wrangler", ".alchemy"]
+
+[resources]
+cpu = 4
+memory_mib = 8192
+disk_mib = 10240
+
+[run]
+docker = "off"
+
+[run.env]
+CI = "1"
