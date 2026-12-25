@@ -95,8 +95,6 @@ export default defineConfig({
   test: {
     // The local test budget (tools/vitest/test-workers.ts): Vitest's default workers in CI.
     ...testWorkerOptions(),
-    // workerd's module fetches without Vitest's file-system cache (tools/vitest/workerd.ts).
-    ...workerdTestOptions,
     // The first test in each file pays for module transformation inside workerd; keep generous timeouts.
     testTimeout: 30_000,
     hookTimeout: 30_000,
@@ -106,6 +104,8 @@ export default defineConfig({
         plugins: [worker(SELF_HOSTED_BINDINGS, false)],
         test: {
           name: "self-hosted",
+          // workerd's module fetches and pre-bundled deps (tools/vitest/workerd.ts).
+          ...workerdTestOptions,
           include: ["test/**/*.test.ts"],
           exclude: ["test/hosted/**"],
         },
@@ -113,7 +113,11 @@ export default defineConfig({
       {
         extends: true,
         plugins: [worker(HOSTED_BINDINGS, true)],
-        test: { name: "hosted", include: ["test/hosted/**/*.test.ts"] },
+        test: {
+          name: "hosted",
+          ...workerdTestOptions,
+          include: ["test/hosted/**/*.test.ts"],
+        },
       },
     ],
   },
