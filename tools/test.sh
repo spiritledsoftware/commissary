@@ -14,7 +14,7 @@ set -eu
 cd "$(dirname "$0")/.."
 
 if [ -n "${CI:-}" ]; then
-  packages="${COMMISSARY_TEST_PACKAGES:-2}"
+  packages="${COMMISSARY_TEST_PACKAGES:-3}"
 else
   COMMISSARY_TEST_PACKAGES="${COMMISSARY_TEST_PACKAGES:-2}"
   export COMMISSARY_TEST_PACKAGES
@@ -38,10 +38,10 @@ if [ "$#" -eq 1 ]; then
       apps/app | packages/models | apps/api)
         continue
         ;;
-      packages/tools | packages/core | packages/json | packages/auth)
+      packages/state | packages/billing | packages/core | packages/json | packages/auth)
         owner=1
         ;;
-      packages/state | packages/billing)
+      packages/tools)
         owner=2
         ;;
       *)

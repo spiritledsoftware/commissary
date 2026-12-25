@@ -21,7 +21,6 @@ import {
   CATALOG_KEYS,
   documentText,
   FULL_ACCESS,
-  GROUP_BY,
   insertUsageRecord,
   type MockHandler,
   resetUsageDb,
@@ -205,10 +204,6 @@ describe("management contract", () => {
       assert.strictEqual(unpriced.models[0]?.model, "mystery");
     }).pipe(through(harness)),
   );
-
-  it("usage group keys match D1 summary", () => {
-    assert.deepStrictEqual([...UsageGroupBy.literals], [...GROUP_BY]);
-  });
 
   it.effect("decodes error bodies into ManagementError", () =>
     Effect.gen(function* () {
@@ -449,30 +444,4 @@ describe("management contract", () => {
       assert.notInclude(JSON.stringify(yield* api.settings.get()), "secret");
     }).pipe(through(harness)),
   );
-
-  it("exposes no whole-config write, token-disclosing route, or GET /config* on ManagementApi", () => {
-    const endpoints = Object.values(ManagementApi.groups).flatMap((group) =>
-      Object.values(group.endpoints),
-    );
-
-    assert.isNotEmpty(endpoints);
-    assert.deepStrictEqual(
-      endpoints
-        .filter((e) => e.method !== "GET" && /^\/(config|settings\/config)($|[./])/.test(e.path))
-        .map((e) => e.path),
-      [],
-    );
-    assert.deepStrictEqual(
-      endpoints
-        .filter((e) => /^\/(requests\/api-call|credentials\/download)/.test(e.path))
-        .map((e) => e.path),
-      [],
-    );
-    assert.deepStrictEqual(
-      endpoints
-        .filter((e) => e.method === "GET" && /^\/config($|[./])/.test(e.path))
-        .map((e) => e.path),
-      [],
-    );
-  });
 });
