@@ -105,7 +105,9 @@ export default defineConfig({
         test: {
           name: "self-hosted",
           // workerd's module fetches and pre-bundled deps (tools/vitest/workerd.ts).
+          // Keep per-file isolation here because self-hosted mixes Miniflare fetchMock and serveFakeServers().
           ...workerdTestOptions,
+          isolate: true,
           include: ["test/**/*.test.ts"],
           exclude: ["test/hosted/**"],
         },

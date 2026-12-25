@@ -93,6 +93,7 @@ const EXTERNAL_MODULES: Array<string | RegExp> = [
 /** Builds the shared workerd Vitest `test` options, with optional extra packages to pre-bundle. */
 export const createWorkerdTestOptions = (extraInclude: ReadonlyArray<string> = []) => ({
   fsModuleCache: false as const,
+  isolate: false as const,
   deps: {
     optimizer: {
       ssr: {

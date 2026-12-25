@@ -41,6 +41,7 @@ export const nodePackageTests = (name: string) => ({
     name,
     include: ["test/**/*.test.ts"],
     environment: "node",
+    isolate: false,
     ...testWorkerOptions(),
     passWithNoTests: true,
   },

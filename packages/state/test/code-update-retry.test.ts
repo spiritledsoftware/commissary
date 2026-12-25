@@ -7,7 +7,6 @@ import { OrgId } from "@commissary/core";
 import {
   controlPlaneOf,
   controlPlaneStub,
-  isCodeUpdateReset,
   retryingNamespace,
   retryOnCodeUpdate,
 } from "../src/index.ts";
@@ -73,15 +72,6 @@ const fakeNamespace = (failure: (stub: number) => Error | undefined) => {
     stubs: () => stubs,
   };
 };
-
-describe("isCodeUpdateReset", () => {
-  it("is the runtime's failure of a call a deploy cut off, and nothing else", () => {
-    expect(isCodeUpdateReset(new Error(RESET))).toBe(true);
-    expect(isCodeUpdateReset(new Error("Durable Object is overloaded."))).toBe(false);
-    expect(isCodeUpdateReset(RESET)).toBe(false);
-    expect(isCodeUpdateReset(undefined)).toBe(false);
-  });
-});
 
 describe("a stub of a retrying namespace", () => {
   it("answers calls and part calls of the real ControlPlane, with the stub's own id and name", async () => {

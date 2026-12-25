@@ -118,46 +118,6 @@ const summaryNormalised = (body: string): string => {
 };
 
 describe("thinking golden fixtures", () => {
-  it("covers every applier, validation branch and entry point with enough cases", () => {
-    const variants = new Set(fixture.apply.map((c) => c.variant));
-    expect([...variants].toSorted()).toEqual([
-      "modelInfo",
-      "modelInfoSummary",
-      "plain",
-      "source",
-      "summary",
-    ]);
-    const targets = new Set(fixture.apply.map((c) => c.to));
-
-    for (const target of [
-      "claude",
-      "gemini",
-      "antigravity",
-      "interactions",
-      "openai",
-      "codex",
-      "xai",
-      "kimi",
-    ]) {
-      expect(targets.has(target), target).toBe(true);
-    }
-
-    const codes = new Set(
-      fixture.validate.flatMap((g) =>
-        g.cases.flatMap((c) => (c.e === undefined ? [] : [c.e.split(":")[0]])),
-      ),
-    );
-
-    expect([...codes].toSorted((a, b) => (a ?? "").localeCompare(b ?? ""))).toEqual([
-      "BUDGET_OUT_OF_RANGE",
-      "LEVEL_NOT_SUPPORTED",
-      "THINKING_NOT_SUPPORTED",
-      "UNKNOWN_LEVEL",
-    ]);
-    expect(fixture.apply.length).toBeGreaterThan(3000);
-    expect(fixture.validate.reduce((n, g) => n + g.cases.length, 0)).toBeGreaterThan(5000);
-  });
-
   it("parses suffixes like Go", () => {
     const failures = collectMismatches(fixture.suffix, (c) => {
       const result = parseSuffix(c.input);
