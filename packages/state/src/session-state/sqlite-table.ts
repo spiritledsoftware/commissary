@@ -127,45 +127,31 @@ export class SqliteStateTable implements StateTable {
 
   put(key: string, row: StateRow): void {
     this.#ensureSchema();
+    this.#sql.exec("DELETE FROM session_state_chunks WHERE key = ?", key);
+    let seq = 0;
 
-    const existing = this.#sql
-      .exec<EntryRow>(
-        "SELECT generation, expires_at, chunks FROM session_state_entries WHERE key = ?",
-        key,
-      )
-      .toArray()[0];
-
-    // The value only changes with a new generation: a sliding expiry update keeps the chunks.
-    if (existing === undefined || existing.generation !== row.generation) {
-      this.#sql.exec("DELETE FROM session_state_chunks WHERE key = ?", key);
-      let seq = 0;
-
-      for (let offset = 0; offset === 0 || offset < row.value.length; offset += CHUNK_UNITS) {
-        this.#sql.exec(
-          "INSERT INTO session_state_chunks (key, seq, data) VALUES (?, ?, ?)",
-          key,
-          seq++,
-          row.value.slice(offset, offset + CHUNK_UNITS),
-        );
-      }
-
+    for (let offset = 0; offset === 0 || offset < row.value.length; offset += CHUNK_UNITS) {
       this.#sql.exec(
-        "INSERT OR REPLACE INTO session_state_entries (key, generation, expires_at, chunks, size) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO session_state_chunks (key, seq, data) VALUES (?, ?, ?)",
         key,
-        row.generation,
-        row.expiresAt,
-        seq,
-        row.value.length,
+        seq++,
+        row.value.slice(offset, offset + CHUNK_UNITS),
       );
-
-      return;
     }
 
     this.#sql.exec(
-      "UPDATE session_state_entries SET expires_at = ? WHERE key = ?",
-      row.expiresAt,
+      "INSERT OR REPLACE INTO session_state_entries (key, generation, expires_at, chunks, size) VALUES (?, ?, ?, ?, ?)",
       key,
+      row.generation,
+      row.expiresAt,
+      seq,
+      row.value.length,
     );
+  }
+
+  updateExpiry(key: string, expiresAt: number): void {
+    if (!this.#schemaReady) return;
+    this.#sql.exec("UPDATE session_state_entries SET expires_at = ? WHERE key = ?", expiresAt, key);
   }
 
   delete(key: string): void {

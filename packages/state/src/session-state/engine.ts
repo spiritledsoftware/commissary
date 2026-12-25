@@ -31,6 +31,8 @@ export interface TableStats {
 export interface StateTable {
   get(key: string): StateRow | undefined;
   put(key: string, row: StateRow): void;
+  /** Updates `expiresAt` of an existing entry in place without touching its value or generation. */
+  updateExpiry(key: string, expiresAt: number): void;
   delete(key: string): void;
   count(): number;
   /** Entry count and total stored UTF-16 units in one read. */
@@ -54,6 +56,11 @@ export class MemoryStateTable implements StateTable {
   }
   put(key: string, row: StateRow): void {
     this.rows.set(key, row);
+  }
+  updateExpiry(key: string, expiresAt: number): void {
+    const row = this.rows.get(key);
+
+    if (row !== undefined) this.rows.set(key, { ...row, expiresAt });
   }
   delete(key: string): void {
     this.rows.delete(key);
@@ -180,7 +187,7 @@ export class StateEngine {
         if (op.extendTtlMs !== undefined) {
           const expiresAt = Math.max(current.expiresAt, now + clampTtl(op.extendTtlMs));
 
-          if (expiresAt !== current.expiresAt) this.#table.put(op.key, { ...current, expiresAt });
+          if (expiresAt !== current.expiresAt) this.#table.updateExpiry(op.key, expiresAt);
         }
 
         return { status: "ok", generation: current.generation, value: current.value };
