@@ -31,6 +31,7 @@ type ModelsPartMethod =
   | "hasAlternative"
   | "report"
   | "listModelSources"
+  | "readModelRegistryInputs"
   | "planRetry"
   | "importAuthFile"
   | "removeCredentials"
