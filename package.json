@@ -26,19 +26,19 @@
     "typecheck:root": "tsrs -p tsconfig.infra.json"
   },
   "devDependencies": {
-    "@alchemy.run/cloudflare": "2.0.0-beta.85",
-    "@alchemy.run/github": "2.0.0-beta.85",
+    "@alchemy.run/cloudflare": "2.0.0-beta.88",
+    "@alchemy.run/github": "2.0.0-beta.88",
     "@commissary/billing": "workspace:*",
     "@commissary/core": "workspace:*",
     "@commissary/models": "workspace:*",
     "@commissary/tools": "workspace:*",
     "@commitlint/cli": "21.2.4",
     "@commitlint/config-conventional": "21.2.4",
-    "@distilled.cloud/cloudflare": "1.0.0-rc.18",
+    "@distilled.cloud/cloudflare": "1.0.0-rc.23",
     "@effect/platform-node": "4.1.2",
     "@effect/tsgo": "0.70.0",
     "@types/node": "catalog:",
-    "alchemy": "2.0.0-beta.85",
+    "alchemy": "2.0.0-beta.88",
     "effect": "catalog:",
     "tsrs": "catalog:",
     "vite-plus": "catalog:"
