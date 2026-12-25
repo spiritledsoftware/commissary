@@ -31,6 +31,7 @@ import { resetOpenCodeCatalogCache } from "./opencode-catalog.ts";
 import {
   CATALOG_KEYS,
   CatalogStore,
+  type RefreshStatusRecord,
   readRefreshStatus,
   writeRefreshStatus,
 } from "./catalog-store.ts";
@@ -40,6 +41,9 @@ import { deploymentKvOf } from "../kv.ts";
 
 /** The three-hourly cron trigger (`CRONS` in alchemy.run.ts) runs this refresh. */
 export const MODELS_REFRESH_INTERVAL_HOURS = 3;
+
+/** Minimum age before a cron run re-fetches when a stored catalog is already present (manual panel refresh always checks). */
+export const CRON_REFRESH_MIN_AGE_MS = 12 * 60 * 60_000;
 
 export { MODELS_DEV_URL, resolveSource } from "./catalog-source.ts";
 
@@ -98,42 +102,95 @@ export const boundedResponseText = (
     return text + decoder.decode();
   });
 
+interface ConditionalHeaders {
+  readonly etag?: string;
+  readonly lastModified?: string;
+}
+
+type FetchResult =
+  | {
+      readonly kind: "not-modified";
+      readonly etag?: string;
+      readonly lastModified?: string;
+    }
+  | {
+      readonly kind: "ok";
+      readonly text: string;
+      readonly etag?: string;
+      readonly lastModified?: string;
+    };
+
+const headerValue = (value: string | undefined): string | undefined => {
+  const trimmed = value?.trim();
+
+  return trimmed === undefined || trimmed === "" ? undefined : trimmed;
+};
+
+const validatorsOf = (
+  etag: string | undefined,
+  lastModified: string | undefined,
+): ConditionalHeaders => {
+  if (etag !== undefined && lastModified !== undefined) return { etag, lastModified };
+
+  if (etag !== undefined) return { etag };
+
+  if (lastModified !== undefined) return { lastModified };
+
+  return {};
+};
+
 const fetchText = (
   client: HttpClient.HttpClient,
   url: string,
-): Effect.Effect<Result.Result<string, RefreshFailure>> =>
-  client
-    .execute(
-      HttpClientRequest.get(url).pipe(HttpClientRequest.setHeaders({ accept: "application/json" })),
-    )
-    .pipe(
-      // The catalog source is user-supplied: the outbound guard's refusal (ADR 0044) is shown as it is.
-      Effect.mapError(
-        (error) =>
-          new RefreshFailure({
-            message: outboundRefusalOf(error)?.message ?? "catalog fetch failed",
-          }),
-      ),
-      Effect.flatMap((response): Effect.Effect<string, RefreshFailure> => {
-        if (response.status !== 200)
-          return Effect.fail(
-            new RefreshFailure({ message: `catalog source answered HTTP ${response.status}` }),
-          );
-        const length = Number(response.headers["content-length"] ?? "0");
+  conditional?: ConditionalHeaders,
+): Effect.Effect<Result.Result<FetchResult, RefreshFailure>> => {
+  let request = HttpClientRequest.get(url).pipe(
+    HttpClientRequest.setHeader("accept", "application/json"),
+  );
 
-        if (length > MAX_CATALOG_BYTES)
-          return Effect.fail(
-            new RefreshFailure({ message: `catalog is too large (${length} bytes)` }),
-          );
+  if (conditional?.etag !== undefined)
+    request = HttpClientRequest.setHeader(request, "if-none-match", conditional.etag);
 
-        return boundedResponseText(response, MAX_CATALOG_BYTES);
-      }),
-      Effect.timeoutOrElse({
-        duration: TIMEOUT,
-        orElse: () => Effect.fail(new RefreshFailure({ message: "catalog fetch timed out" })),
-      }),
-      Effect.result,
-    );
+  if (conditional?.lastModified !== undefined)
+    request = HttpClientRequest.setHeader(request, "if-modified-since", conditional.lastModified);
+
+  return client.execute(request).pipe(
+    // The catalog source is user-supplied: the outbound guard's refusal (ADR 0044) is shown as it is.
+    Effect.mapError(
+      (error) =>
+        new RefreshFailure({
+          message: outboundRefusalOf(error)?.message ?? "catalog fetch failed",
+        }),
+    ),
+    Effect.flatMap((response): Effect.Effect<FetchResult, RefreshFailure> => {
+      const etag = headerValue(response.headers["etag"]);
+      const lastModified = headerValue(response.headers["last-modified"]);
+      const validators = validatorsOf(etag, lastModified);
+
+      if (response.status === 304) return Effect.succeed({ kind: "not-modified", ...validators });
+
+      if (response.status !== 200)
+        return Effect.fail(
+          new RefreshFailure({ message: `catalog source answered HTTP ${response.status}` }),
+        );
+      const length = Number(response.headers["content-length"] ?? "0");
+
+      if (length > MAX_CATALOG_BYTES)
+        return Effect.fail(
+          new RefreshFailure({ message: `catalog is too large (${length} bytes)` }),
+        );
+
+      return boundedResponseText(response, MAX_CATALOG_BYTES).pipe(
+        Effect.map((text): FetchResult => ({ kind: "ok", text, ...validators })),
+      );
+    }),
+    Effect.timeoutOrElse({
+      duration: TIMEOUT,
+      orElse: () => Effect.fail(new RefreshFailure({ message: "catalog fetch timed out" })),
+    }),
+    Effect.result,
+  );
+};
 
 /** Fixed failure texts only: a message reaches the panel, so it never carries a URL or an upstream body. */
 const MAX_MESSAGE = 200;
@@ -177,15 +234,19 @@ export const modelChanges = (previous: ModelCatalogs, next: ModelCatalogs): Mode
   };
 };
 
-/**
- * The download-validate-trim-store step, without the lease. `configured` is the `models.catalog` value. Never fails:
- * every problem is part of the outcome, and the stored catalog stays in place.
- */
-const refreshNow = (
+interface RefreshRun {
+  readonly outcome: RefreshOutcome;
+  readonly previousStatus?: RefreshStatusRecord | undefined;
+  readonly validators?: ConditionalHeaders | undefined;
+}
+
+const runRefresh = (
   configured: string,
-): Effect.Effect<RefreshOutcome, never, HttpClient.HttpClient | ModelsEnv | CatalogStore> =>
+  trigger: RefreshTrigger,
+  trim: typeof trimModelsDev,
+): Effect.Effect<RefreshRun, never, HttpClient.HttpClient | ModelsEnv | CatalogStore> =>
   Effect.gen(function* (): Effect.fn.Return<
-    RefreshOutcome,
+    RefreshRun,
     never,
     HttpClient.HttpClient | ModelsEnv | CatalogStore
   > {
@@ -196,32 +257,72 @@ const refreshNow = (
 
     if (source.mode === "disabled")
       return {
-        status: "skipped",
-        ...(source.reason === undefined ? {} : { message: `models.catalog ${source.reason}` }),
+        outcome: {
+          status: "skipped",
+          ...(source.reason === undefined ? {} : { message: `models.catalog ${source.reason}` }),
+        },
       };
 
+    const kv = deploymentKvOf(env);
     const previous = yield* store.stored.pipe(Effect.orElseSucceed(() => null));
 
     if (source.mode === "embed") {
-      if (previous === null) return { status: "unchanged" };
+      if (previous === null) return { outcome: { status: "unchanged" } };
 
-      const deleted = yield* Effect.tryPromise(() =>
-        deploymentKvOf(env).delete(CATALOG_KEYS.modelsDev),
-      ).pipe(Effect.result);
+      const deleted = yield* Effect.tryPromise(() => kv.delete(CATALOG_KEYS.modelsDev)).pipe(
+        Effect.result,
+      );
 
-      if (Result.isFailure(deleted)) return failed("removing the stored catalog failed");
+      if (Result.isFailure(deleted))
+        return { outcome: failed("removing the stored catalog failed") };
       yield* store.invalidate;
       resetOpenCodeCatalogCache();
 
-      return { status: "updated", message: "reverted to the bundled catalog" };
+      return { outcome: { status: "updated", message: "reverted to the bundled catalog" } };
     }
 
-    const text = yield* fetchText(client, source.url);
+    const previousStatus = yield* Effect.tryPromise(() => readRefreshStatus(kv)).pipe(
+      Effect.orElseSucceed(() => undefined),
+    );
 
-    if (Result.isFailure(text)) return failed(text.failure.message);
-    const trimmed = trimModelsDev(text.success);
+    if (previous !== null && trigger === "cron" && previousStatus?.refreshedAt !== undefined) {
+      const now = yield* Clock.currentTimeMillis;
 
-    if (!trimmed.ok) return failed(clip(trimmed.error));
+      if (now - previousStatus.refreshedAt < CRON_REFRESH_MIN_AGE_MS)
+        return {
+          outcome: { status: "skipped", source: source.url },
+          previousStatus,
+        };
+    }
+
+    const conditional =
+      previous === null
+        ? undefined
+        : validatorsOf(previousStatus?.etag, previousStatus?.lastModified);
+
+    const fetched = yield* fetchText(client, source.url, conditional);
+
+    if (Result.isFailure(fetched))
+      return { outcome: failed(fetched.failure.message), previousStatus };
+
+    if (fetched.success.kind === "not-modified") {
+      const validators = validatorsOf(
+        fetched.success.etag ?? previousStatus?.etag,
+        fetched.success.lastModified ?? previousStatus?.lastModified,
+      );
+
+      return {
+        outcome: { status: "unchanged", source: source.url },
+        previousStatus,
+        validators,
+      };
+    }
+
+    const validators = validatorsOf(fetched.success.etag, fetched.success.lastModified);
+
+    const trimmed = trim(fetched.success.text);
+
+    if (!trimmed.ok) return { outcome: failed(clip(trimmed.error)), previousStatus };
     const next = JSON.stringify(trimmed.value);
     const models = counts(trimmed.value);
     const { skipped } = trimmed;
@@ -233,13 +334,18 @@ const refreshNow = (
       );
 
     if (previous === next)
-      return { status: "unchanged", source: source.url, models, ...skippedPart };
+      return {
+        outcome: { status: "unchanged", source: source.url, models, ...skippedPart },
+        previousStatus,
+        validators,
+      };
 
-    const stored = yield* Effect.tryPromise(() =>
-      deploymentKvOf(env).put(CATALOG_KEYS.modelsDev, next),
-    ).pipe(Effect.result);
+    const stored = yield* Effect.tryPromise(() => kv.put(CATALOG_KEYS.modelsDev, next)).pipe(
+      Effect.result,
+    );
 
-    if (Result.isFailure(stored)) return failed("storing the catalog failed");
+    if (Result.isFailure(stored))
+      return { outcome: failed("storing the catalog failed"), previousStatus };
     yield* store.invalidate;
     resetOpenCodeCatalogCache();
 
@@ -256,12 +362,16 @@ const refreshNow = (
       );
 
     return {
-      status: "updated",
-      source: source.url,
-      models,
-      added: changes.added,
-      removed: changes.removed,
-      ...skippedPart,
+      outcome: {
+        status: "updated",
+        source: source.url,
+        models,
+        added: changes.added,
+        removed: changes.removed,
+        ...skippedPart,
+      },
+      previousStatus,
+      validators,
     };
   });
 
@@ -272,10 +382,11 @@ const refreshNow = (
  */
 const CATALOG_REFRESH_LEASE = "catalog_refresh";
 
-const record = (outcome: RefreshOutcome): Effect.Effect<void, never, ModelsEnv> =>
+const record = (run: RefreshRun): Effect.Effect<void, never, ModelsEnv> =>
   Effect.gen(function* () {
     const env = yield* ModelsEnv;
     const now = yield* Clock.currentTimeMillis;
+    const { outcome } = run;
 
     if (outcome.status === "failed")
       yield* Effect.logWarning(
@@ -287,15 +398,24 @@ const record = (outcome: RefreshOutcome): Effect.Effect<void, never, ModelsEnv> 
 
     if (status === "skipped" || status === "running") return;
 
-    const previous = yield* Effect.tryPromise(() => readRefreshStatus(deploymentKvOf(env))).pipe(
-      Effect.orElseSucceed(() => undefined),
-    );
+    const previous =
+      run.previousStatus ??
+      (yield* Effect.tryPromise(() => readRefreshStatus(deploymentKvOf(env))).pipe(
+        Effect.orElseSucceed(() => undefined),
+      ));
 
     const succeeded = status === "updated" || status === "unchanged";
     // Reverting to the shipped copy leaves nothing stored that could have been refreshed.
     const reverted = status === "updated" && outcome.source === undefined;
 
     const refreshedAt = reverted ? undefined : succeeded ? now : previous?.refreshedAt;
+    const etag = reverted ? undefined : succeeded ? run.validators?.etag : previous?.etag;
+
+    const lastModified = reverted
+      ? undefined
+      : succeeded
+        ? run.validators?.lastModified
+        : previous?.lastModified;
 
     yield* Effect.tryPromise(() =>
       writeRefreshStatus(deploymentKvOf(env), {
@@ -303,9 +423,25 @@ const record = (outcome: RefreshOutcome): Effect.Effect<void, never, ModelsEnv> 
         status,
         ...(outcome.message === undefined ? {} : { message: outcome.message }),
         ...(refreshedAt === undefined ? {} : { refreshedAt }),
+        ...(etag === undefined ? {} : { etag }),
+        ...(lastModified === undefined ? {} : { lastModified }),
       }),
     ).pipe(Effect.ignore);
   });
+
+/**
+ * The download-validate-trim-store step, without the lease. `configured` is the `models.catalog` value. Never fails:
+ * every problem is part of the outcome, and the stored catalog stays in place.
+ */
+export const refreshNow = (
+  configured: string,
+  trigger: RefreshTrigger = "panel",
+  trim: typeof trimModelsDev = trimModelsDev,
+): Effect.Effect<RefreshOutcome, never, HttpClient.HttpClient | ModelsEnv | CatalogStore> =>
+  runRefresh(configured, trigger, trim).pipe(
+    Effect.tap(record),
+    Effect.map((run) => run.outcome),
+  );
 
 /**
  * One refresh under the refresh lease (Platform registry, `catalog_refresh`, `withPlatformLease`): cron and the panel
@@ -323,14 +459,14 @@ export const refreshModelsDev = (
 > => {
   const source = resolveSource(configured);
 
-  if (source.mode !== "fetch") return refreshNow(configured).pipe(Effect.tap(record));
+  if (source.mode !== "fetch") return refreshNow(configured, trigger);
 
   return Effect.gen(function* () {
     const ran = yield* withPlatformLease(
       yield* StateEnv,
       CATALOG_REFRESH_LEASE,
       trigger,
-      refreshNow(configured).pipe(Effect.tap(record)),
+      refreshNow(configured, trigger),
     );
 
     if (ran.kind === "ran") return ran.value;
@@ -338,7 +474,7 @@ export const refreshModelsDev = (
     if (ran.kind === "held") return { status: "running", message: refreshRunningMessage(ran.held) };
     const outcome = failed("platform registry unavailable");
 
-    yield* record(outcome);
+    yield* record({ outcome });
 
     return outcome;
   });

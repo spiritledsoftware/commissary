@@ -31,6 +31,10 @@ export interface RefreshStatusRecord {
   readonly message?: string;
   /** ms the stored catalog was last confirmed current; absent while the shipped copy is in use. */
   readonly refreshedAt?: number;
+  /** HTTP ETag from the last successful fetch, sent back as `If-None-Match`. */
+  readonly etag?: string;
+  /** HTTP Last-Modified from the last successful fetch, sent back as `If-Modified-Since`. */
+  readonly lastModified?: string;
 }
 
 const StatusDocument = Schema.Struct({
@@ -38,6 +42,8 @@ const StatusDocument = Schema.Struct({
   status: Schema.Literals(["updated", "unchanged", "failed"]),
   message: Schema.optionalKey(Schema.String),
   refreshed_at: Schema.optionalKey(Schema.Finite),
+  etag: Schema.optionalKey(Schema.String),
+  last_modified: Schema.optionalKey(Schema.String),
 });
 
 const decodeStatus = Schema.decodeUnknownResult(Schema.fromJsonString(StatusDocument));
@@ -52,13 +58,23 @@ export const readRefreshStatus = async (
   const decoded = decodeStatus(text);
 
   if (Result.isFailure(decoded)) return undefined;
-  const { attempted_at: attemptedAt, status, message, refreshed_at: refreshedAt } = decoded.success;
+
+  const {
+    attempted_at: attemptedAt,
+    status,
+    message,
+    refreshed_at: refreshedAt,
+    etag,
+    last_modified: lastModified,
+  } = decoded.success;
 
   return {
     attemptedAt,
     status,
     ...(message === undefined ? {} : { message }),
     ...(refreshedAt === undefined ? {} : { refreshedAt }),
+    ...(etag === undefined ? {} : { etag }),
+    ...(lastModified === undefined ? {} : { lastModified }),
   };
 };
 
@@ -70,6 +86,8 @@ export const writeRefreshStatus = (kv: DeploymentKv, record: RefreshStatusRecord
       status: record.status,
       ...(record.message === undefined ? {} : { message: record.message }),
       ...(record.refreshedAt === undefined ? {} : { refreshed_at: record.refreshedAt }),
+      ...(record.etag === undefined ? {} : { etag: record.etag }),
+      ...(record.lastModified === undefined ? {} : { last_modified: record.lastModified }),
     }),
   );
 
