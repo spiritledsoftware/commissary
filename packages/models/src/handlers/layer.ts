@@ -76,7 +76,7 @@ export const ClientApiRoutes = Layer.mergeAll(
  * `withAccess(...)` (tests use `makeWithAccess` with a fake JWKS).
  */
 export const makeClientApiRoutes = (options: ClientApiLayerOptions = {}) => {
-  const config = options.configReader ?? ConfigReader.layerControlPlane();
+  const config = options.configReader ?? ConfigReader.controlPlane;
 
   const services = Layer.mergeAll(
     options.credentialPicker ?? ControlPlanePickerLayer,
