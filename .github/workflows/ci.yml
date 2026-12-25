@@ -27,11 +27,11 @@ env:
   STAGE: ${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'prod' }}
 
 jobs:
+  # Only needed when a pull request closes, so `destroy-preview` knows whether a preview is deployed without touching
+  # the `preview` environment (and its deploy secrets) on docs-only pull requests.
   changes:
     name: changes
-    if: >-
-      github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
-      github.event.label.name == 'cloud-preview' || github.event.label.name == 'preview-computer'
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -56,12 +56,11 @@ jobs:
           SHA: ${{ github.sha }}
         run: tools/ci-changes.sh
 
-  # The jobs below run when `changes` says code changed, or when it could not tell (it failed: no output).
+  # The check jobs below start immediately and self-gate via local `git diff` (tools/ci-changes.sh) after checkout,
+  # avoiding a serial gate job on the critical path. Docs-only changes still report every required check as green.
   static:
     name: typecheck, lint, workflows
-    needs: changes
     if: >-
-      !cancelled() && needs.changes.outputs.code != 'false' &&
       github.event.action != 'closed' &&
       (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
        github.event.label.name == 'cloud-preview' || github.event.label.name == 'preview-computer')
@@ -69,6 +68,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
     concurrency:
       group: static-${{ github.event.pull_request.number || github.ref }}
       cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -76,12 +77,57 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        name: Check changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: tools/ci-changes.sh
       - uses: ./.github/actions/setup
-      - run: pnpm run typecheck
-      - run: pnpm run lint
-      - name: actionlint
-        uses: rhysd/actionlint@914e7df21a07ef503a81201c76d2b11c789d3fca # v1.7.12
+        if: steps.changes.outputs.code != 'false'
+        with:
+          cache-save: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+      - name: typecheck, lint, actionlint
+        if: steps.changes.outputs.code != 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          trap 'rm -rf "$tmp"' EXIT
+
+          (
+            curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz" -o "$tmp/actionlint.tar.gz"
+            printf '%s  %s\n' "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8" "$tmp/actionlint.tar.gz" | sha256sum -c -
+            tar -xzf "$tmp/actionlint.tar.gz" -C "$tmp" actionlint
+            "$tmp/actionlint"
+          ) >"$tmp/actionlint.log" 2>&1 &
+          pid_actionlint=$!
+
+          pnpm run typecheck >"$tmp/typecheck.log" 2>&1 &
+          pid_typecheck=$!
+
+          pnpm run lint >"$tmp/lint.log" 2>&1 &
+          pid_lint=$!
+
+          rc=0
+          wait "$pid_typecheck" || rc=1
+          wait "$pid_lint" || rc=1
+          wait "$pid_actionlint" || rc=1
+
+          for name in typecheck lint actionlint; do
+            echo "::group::$name"
+            cat "$tmp/$name.log"
+            echo "::endgroup::"
+          done
+
+          exit "$rc"
       - name: zizmor
+        if: steps.changes.outputs.code != 'false'
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
         with:
           advanced-security: false
@@ -90,9 +136,7 @@ jobs:
   # and the required `test (n/3)` checks would never arrive.
   test:
     name: test (${{ matrix.shard }}/3)
-    needs: changes
     if: >-
-      !cancelled() &&
       github.event.action != 'closed' &&
       (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
        github.event.label.name == 'cloud-preview' || github.event.label.name == 'preview-computer')
@@ -108,25 +152,33 @@ jobs:
       matrix:
         shard: [1, 2, 3]
     steps:
-      - name: Documentation only
-        if: needs.changes.outputs.code == 'false'
-        run: echo "::notice::documentation only; no tests to run"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs.changes.outputs.code != 'false'
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        name: Check changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: tools/ci-changes.sh
+      - name: Documentation only
+        if: steps.changes.outputs.code == 'false'
+        run: echo "::notice::documentation only; no tests to run"
       - uses: ./.github/actions/setup
-        if: needs.changes.outputs.code != 'false'
+        if: steps.changes.outputs.code != 'false'
       - run: pnpm run test --shard="$SHARD/3"
-        if: needs.changes.outputs.code != 'false'
+        if: steps.changes.outputs.code != 'false'
         env:
           SHARD: ${{ matrix.shard }}
 
   smoke:
     name: smoke (alchemy dev)
-    needs: changes
     if: >-
-      !cancelled() && needs.changes.outputs.code != 'false' &&
       github.event.action != 'closed' &&
       (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
        github.event.label.name == 'cloud-preview' || github.event.label.name == 'preview-computer')
@@ -141,15 +193,26 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        name: Check changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: tools/ci-changes.sh
       - uses: ./.github/actions/setup
+        if: steps.changes.outputs.code != 'false'
       - run: pnpm run smoke
+        if: steps.changes.outputs.code != 'false'
 
   # The same under Commissary Cloud (ADR 0026, ADR 0030): the auth Worker beside the others, the sign-in on its port.
   smoke-cloud:
     name: smoke (alchemy dev, Commissary Cloud)
-    needs: changes
     if: >-
-      !cancelled() && needs.changes.outputs.code != 'false' &&
       github.event.action != 'closed' &&
       (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
        github.event.label.name == 'cloud-preview' || github.event.label.name == 'preview-computer')
@@ -164,18 +227,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - id: changes
+        name: Check changed files
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          ACTION: ${{ github.event.action }}
+          PR: ${{ github.event.pull_request.number }}
+          BEFORE: ${{ github.event.before }}
+          SHA: ${{ github.sha }}
+        run: tools/ci-changes.sh
       - uses: ./.github/actions/setup
+        if: steps.changes.outputs.code != 'false'
       - run: pnpm run smoke
+        if: steps.changes.outputs.code != 'false'
         env:
           COMMISSARY_MODE: cloud
 
   deploy:
     name: deploy ${{ github.event_name == 'pull_request' && 'preview' || 'production' }}
-    needs: [changes, static, test, smoke, smoke-cloud]
+    needs: [static, test, smoke, smoke-cloud]
     # Previews only for branches of this repository (fork and Dependabot runs get no deploy secrets).
     # Production only from main (a manual run on another branch must not deploy it).
     if: >-
-      needs.changes.outputs.code != 'false' &&
+      needs.static.outputs.code != 'false' &&
       github.event.action != 'closed' &&
       (github.event.action != 'labeled' && github.event.action != 'unlabeled' ||
        github.event.label.name == 'cloud-preview' || github.event.label.name == 'preview-computer') &&
@@ -301,9 +377,9 @@ jobs:
   # (COMMISSARY_DOMAIN).
   deploy-cloud:
     name: deploy cloud
-    needs: [changes, static, test, smoke, smoke-cloud]
+    needs: [static, test, smoke, smoke-cloud]
     if: >-
-      needs.changes.outputs.code != 'false' &&
+      needs.static.outputs.code != 'false' &&
       github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
