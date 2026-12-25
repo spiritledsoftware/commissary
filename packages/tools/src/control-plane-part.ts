@@ -169,6 +169,7 @@ import {
   type StoredTool,
   type ToolkitCredential,
   ToolkitStore,
+  type ToolOverride,
   TOOLS_TABLES,
 } from "./toolkits/store.ts";
 import {
@@ -790,6 +791,26 @@ interface ReachableTool {
   readonly granted: boolean;
 }
 
+/** Toolkits, tools and overrides loaded once per `#resolutionVersion` for warm DO resolution. */
+interface ResolutionInputs {
+  readonly version: number;
+  readonly toolkits: ReadonlyArray<Toolkit>;
+  readonly tools: ReadonlyArray<StoredTool>;
+  readonly overrides: ReadonlyArray<ToolOverride>;
+  /** Members who own a private toolkit; any other member shares the org-only (`undefined`) resolution. */
+  readonly privateOwners: ReadonlySet<string>;
+}
+
+/** A resolved tool set cached in DO memory for the current `#resolutionVersion`, with O(1) lookup by full name. */
+interface CachedResolution {
+  readonly version: number;
+  readonly resolution: Resolution;
+  /** Served tools by full name (`isServed` tools have unique names). */
+  readonly servedByName: ReadonlyMap<string, ResolvedTool>;
+  /** Served tools sorted by full name (`clientTools` / `#reachable` order). */
+  readonly servedSorted: ReadonlyArray<ResolvedTool>;
+}
+
 /** A browser profile's name (#215): 1-64 of `[a-z0-9_-]`, what `browser_open` takes as it is. */
 const PROFILE_NAME = /^[a-z0-9_-]{1,64}$/;
 
@@ -964,6 +985,14 @@ export class ToolsPart implements ControlPlanePart {
   readonly #pendingComputers = new Map<string, number>();
   /** What the part reads the time from: the live clock, or a test's (`useClock`). */
   #clock: Clock.Clock = Clock.Clock.defaultValue();
+  /** Bumped on every toolkit, tool, override, built-in setting, wipe or `privateToolkits` mutation. */
+  #resolutionVersion = 0;
+  /** Last observed `core.privateToolkits()` policy, so toggles invalidate `#resolutionCache`. */
+  #lastPrivateToolkits: boolean | undefined;
+  /** Cached SQLite snapshot for the current `#resolutionVersion`. */
+  #resolutionInputs: ResolutionInputs | undefined;
+  /** Cached resolutions keyed by `servedMember` (`undefined` for org-only), cleared when `#resolutionVersion` bumps. */
+  readonly #resolutionCache = new Map<string | undefined, CachedResolution>();
 
   /**
    * `options.ownHosts`: the deployment's own hosts (`OWN_HOSTS`), which the part's own requests refuse;
@@ -989,7 +1018,12 @@ export class ToolsPart implements ControlPlanePart {
     this.#ctx = ctx;
     this.#core = core;
     this.#builtIns = builtInToolkits(providers);
-    this.#store = new ToolkitStore(ctx.storage.sql, core.secrets, (body) => core.transaction(body));
+    this.#store = new ToolkitStore(
+      ctx.storage.sql,
+      core.secrets,
+      (body) => core.transaction(body),
+      () => this.#invalidateResolution(),
+    );
     this.#grants = new ToolGrantStore(ctx.storage.sql, (body) => core.transaction(body));
     this.#approvals = new ApprovalStore(ctx.storage.sql, core.secrets);
     this.#oauth = new OAuthStore(ctx.storage.sql, core.secrets);
@@ -1094,6 +1128,7 @@ export class ToolsPart implements ControlPlanePart {
     for (const table of [...TOOLS_TABLES, ...PROFILE_TABLES])
       this.#ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
     this.#schemas.forget();
+    this.#invalidateResolution();
   }
 
   /**
@@ -2355,14 +2390,26 @@ export class ToolsPart implements ControlPlanePart {
   }
 
   /**
+   * Whether the org currently lets members use private toolkits, read fresh on every request; toggling it bumps
+   * `#resolutionVersion` and clears `#resolutionCache`.
+   */
+  #privateToolkits(): boolean {
+    const allowed = this.#core.privateToolkits();
+
+    if (this.#lastPrivateToolkits !== undefined && this.#lastPrivateToolkits !== allowed)
+      this.#invalidateResolution();
+    this.#lastPrivateToolkits = allowed;
+
+    return allowed;
+  }
+
+  /**
    * Whether the org lets a private credential of `toolkit` be connected and used: on an org toolkit while members may
    * hold private credentials, on a private toolkit (its owner's) while they may use private toolkits. The two settings
    * are apart (ADR 0038).
    */
   #privateAllowed(toolkit: Pick<Toolkit, "owner">): boolean {
-    return toolkit.owner === undefined
-      ? this.#core.privateCredentials()
-      : this.#core.privateToolkits();
+    return toolkit.owner === undefined ? this.#core.privateCredentials() : this.#privateToolkits();
   }
 
   /**
@@ -2370,7 +2417,7 @@ export class ToolsPart implements ControlPlanePart {
    * toolkits, none otherwise (they are kept, but neither served nor shadowing an org toolkit of their name).
    */
   #servedMember(member: string | undefined): string | undefined {
-    return this.#core.privateToolkits() ? member : undefined;
+    return this.#privateToolkits() ? member : undefined;
   }
 
   // --- tool lists -------------------------------------------------------------------------------------------------
@@ -2895,11 +2942,7 @@ export class ToolsPart implements ControlPlanePart {
     policy: OutboundPolicy,
     held: Held,
   ): Promise<ToolCallOutcome> {
-    const reached = this.#reachable(viewer, this.#keyScope(call.apiKeyId)).find(
-      ({ tool }) =>
-        tool.name === call.name &&
-        (call.toolkits === undefined || call.toolkits.includes(tool.toolkit.name)),
-    );
+    const reached = this.#reachTool(viewer, call);
 
     if (reached === undefined) return { outcome: "unknown" };
     const { tool, asMember, granted } = reached;
@@ -4217,9 +4260,14 @@ export class ToolsPart implements ControlPlanePart {
    * The served tools `viewer` reaches ({@link clientTools}), sorted by full name, and how. A private toolkit counts
    * only while the org lets members add them: otherwise it is kept, but not served, and does not shadow an org toolkit
    * of its name. `scope` (an API key's tool scope, #200) narrows them further; `undefined`: no narrowing.
+   *
+   * Grants, team membership, shared credentials, API key scope and org privacy flags are evaluated fresh on every
+   * request; only the underlying resolved tool set is reused from `#resolutionCache`.
    */
   #reachable(viewer: Viewer, scope?: ToolScope): ReadonlyArray<ReachableTool> {
     const member = viewer.member;
+    const privateToolkits = this.#privateToolkits();
+    const privateCredentials = member === undefined ? false : this.#core.privateCredentials();
 
     // A built-in toolkit's shared credential is Commissary's own binding, always there.
     const shared = new Set([
@@ -4235,26 +4283,67 @@ export class ToolsPart implements ControlPlanePart {
       teams: member === undefined ? [] : this.#core.teamIdsOf(member),
     });
 
-    return this.#resolve(this.#servedMember(member))
-      .tools.filter(isServed)
-      .map((tool) => ({
-        tool,
-        asMember:
-          member !== undefined &&
-          accepts(tool.toolkit, "private") &&
-          this.#privateAllowed(tool.toolkit),
-        granted:
-          tool.toolkit.owner === undefined &&
-          accepts(tool.toolkit, "shared") &&
-          shared.has(tool.toolkit.id) &&
-          granted(grantable(tool)),
-      }))
-      .filter(
-        (reachable) =>
-          (reachable.asMember || reachable.granted) &&
-          inToolScope(scope, grantable(reachable.tool)),
-      )
-      .toSorted((a, b) => (a.tool.name < b.tool.name ? -1 : 1));
+    const reachable: Array<ReachableTool> = [];
+
+    for (const tool of this.#resolveEntry(privateToolkits ? member : undefined).servedSorted) {
+      const asMember =
+        member !== undefined &&
+        accepts(tool.toolkit, "private") &&
+        (tool.toolkit.owner === undefined ? privateCredentials : privateToolkits);
+
+      const candidate = grantable(tool);
+
+      const isGranted =
+        tool.toolkit.owner === undefined &&
+        accepts(tool.toolkit, "shared") &&
+        shared.has(tool.toolkit.id) &&
+        granted(candidate);
+
+      if ((asMember || isGranted) && inToolScope(scope, candidate))
+        reachable.push({ tool, asMember, granted: isGranted });
+    }
+
+    return reachable;
+  }
+
+  /**
+   * O(1) lookup of one served tool for `#callTool`, evaluating org privacy settings, API key scope, shared credential
+   * presence, team membership and tool grants fresh on every call so revocations and scope changes apply immediately.
+   */
+  #reachTool(viewer: Viewer, call: ToolCall): ReachableTool | undefined {
+    const member = viewer.member;
+    const privateToolkits = this.#privateToolkits();
+
+    const tool = this.#resolveEntry(privateToolkits ? member : undefined).servedByName.get(
+      call.name,
+    );
+
+    if (tool === undefined) return undefined;
+
+    if (call.toolkits !== undefined && !call.toolkits.includes(tool.toolkit.name)) return undefined;
+
+    const candidate = grantable(tool);
+
+    if (!inToolScope(this.#keyScope(call.apiKeyId), candidate)) return undefined;
+
+    const asMember =
+      member !== undefined &&
+      accepts(tool.toolkit, "private") &&
+      (tool.toolkit.owner === undefined ? this.#core.privateCredentials() : privateToolkits);
+
+    const hasShared =
+      tool.toolkit.owner === undefined &&
+      accepts(tool.toolkit, "shared") &&
+      (tool.toolkit.builtIn || this.#store.credential(tool.toolkit.id, undefined) !== undefined);
+
+    const granted =
+      hasShared &&
+      grantedTools(this.#grants.entries(), {
+        member,
+        teams: member === undefined ? [] : this.#core.teamIdsOf(member),
+      })(candidate);
+
+    return asMember || granted ? { tool, asMember, granted } : undefined;
   }
 
   /**
@@ -4957,12 +5046,11 @@ export class ToolsPart implements ControlPlanePart {
           `the full name ${toolkit.name}_${name} is longer than ${MAX_FULL_NAME} characters`,
         );
 
-      const taken = this.#resolve(toolkit.owner).tools.some(
-        (other) =>
-          isServed(other) &&
-          other.name === full.name &&
-          stableId(other.toolkit.id, other.upstreamName) !== stableId(id, tool),
-      );
+      const conflict = this.#resolveEntry(toolkit.owner).servedByName.get(full.name);
+
+      const taken =
+        conflict !== undefined &&
+        stableId(conflict.toolkit.id, conflict.upstreamName) !== stableId(id, tool);
 
       if (taken) return refuse("name_taken", `another tool is named ${full.name}`);
     }
@@ -5295,13 +5383,74 @@ export class ToolsPart implements ControlPlanePart {
     return clash ? refuse("name_taken", `a toolkit is already named ${name}`) : undefined;
   }
 
-  #resolve(member: string | undefined): Resolution {
-    return resolveTools({
-      toolkits: this.#toolkits(),
+  #invalidateResolution(): void {
+    this.#resolutionVersion += 1;
+    this.#resolutionInputs = undefined;
+    this.#resolutionCache.clear();
+  }
+
+  #loadResolutionInputs(): ResolutionInputs {
+    if (this.#resolutionInputs?.version === this.#resolutionVersion) return this.#resolutionInputs;
+
+    const toolkits = this.#toolkits();
+    const privateOwners = new Set<string>();
+
+    for (const toolkit of toolkits)
+      if (toolkit.owner !== undefined) privateOwners.add(toolkit.owner);
+
+    const inputs: ResolutionInputs = {
+      version: this.#resolutionVersion,
+      toolkits,
       tools: this.#tools(),
       overrides: this.#store.overrides(),
-      member,
+      privateOwners,
+    };
+
+    this.#resolutionInputs = inputs;
+
+    return inputs;
+  }
+
+  #resolveEntry(member: string | undefined): CachedResolution {
+    const direct = this.#resolutionCache.get(member);
+
+    if (direct !== undefined && direct.version === this.#resolutionVersion) return direct;
+
+    const inputs = this.#loadResolutionInputs();
+    const key = member !== undefined && inputs.privateOwners.has(member) ? member : undefined;
+    const cached = this.#resolutionCache.get(key);
+
+    if (cached !== undefined && cached.version === this.#resolutionVersion) return cached;
+
+    const resolution = resolveTools({
+      toolkits: inputs.toolkits,
+      tools: inputs.tools,
+      overrides: inputs.overrides,
+      member: key,
     });
+
+    const servedSorted = resolution.tools
+      .filter(isServed)
+      .toSorted((a, b) => (a.name < b.name ? -1 : 1));
+
+    const servedByName = new Map<string, ResolvedTool>(
+      servedSorted.map((tool) => [tool.name, tool]),
+    );
+
+    const entry: CachedResolution = {
+      version: this.#resolutionVersion,
+      resolution,
+      servedByName,
+      servedSorted,
+    };
+
+    this.#resolutionCache.set(key, entry);
+
+    return entry;
+  }
+
+  #resolve(member: string | undefined): Resolution {
+    return this.#resolveEntry(member).resolution;
   }
 
   #viewOf(id: string, viewer: Scope): ToolsResult<ToolkitView> {

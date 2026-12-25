@@ -433,11 +433,18 @@ export class ToolkitStore {
   readonly #sql: SqlStorage;
   readonly #secrets: Sealer;
   readonly #transaction: <T>(body: () => T) => T;
+  readonly #onResolutionChange: () => void;
 
-  constructor(sql: SqlStorage, secrets: Sealer, transaction: <T>(body: () => T) => T) {
+  constructor(
+    sql: SqlStorage,
+    secrets: Sealer,
+    transaction: <T>(body: () => T) => T,
+    onResolutionChange: () => void = () => {},
+  ) {
     this.#sql = sql;
     this.#secrets = secrets;
     this.#transaction = transaction;
+    this.#onResolutionChange = onResolutionChange;
 
     // Sessions kept before they were per member (#198) are dropped: the next call opens a new one.
     const sessionColumns = sql
@@ -566,6 +573,7 @@ export class ToolkitStore {
         ? null
         : JSON.stringify(toolkit.specPatch),
     );
+    this.#onResolutionChange();
   }
 
   /**
@@ -599,6 +607,7 @@ export class ToolkitStore {
       by,
       id,
     );
+    this.#onResolutionChange();
   }
 
   /**
@@ -614,6 +623,7 @@ export class ToolkitStore {
       text,
       id,
     );
+    this.#onResolutionChange();
   }
 
   /**
@@ -682,6 +692,7 @@ export class ToolkitStore {
       now,
       by,
     );
+    this.#onResolutionChange();
   }
 
   /**
@@ -694,19 +705,21 @@ export class ToolkitStore {
       | { readonly builtAt: number; readonly warning?: string | undefined }
       | { readonly error: string },
   ): void {
-    if ("builtAt" in outcome)
+    if ("builtAt" in outcome) {
       this.#sql.exec(
         `UPDATE toolkits SET list_built_at = ?, list_error = ? WHERE id = ?`,
         outcome.builtAt,
         outcome.warning ?? null,
         id,
       );
-    else this.setListError(id, outcome.error);
+      this.#onResolutionChange();
+    } else this.setListError(id, outcome.error);
   }
 
   /** Sets the tool list's error (undefined clears it), its tools kept as they are. */
   setListError(id: string, error: string | undefined): void {
     this.#sql.exec(`UPDATE toolkits SET list_error = ? WHERE id = ?`, error ?? null, id);
+    this.#onResolutionChange();
   }
 
   /**
@@ -720,6 +733,7 @@ export class ToolkitStore {
       by,
       id,
     );
+    this.#onResolutionChange();
   }
 
   /** Deletes a toolkit with its credentials, tool list, overrides, sessions, tool grants and document. */
@@ -731,6 +745,7 @@ export class ToolkitStore {
           id,
         );
     });
+    this.#onResolutionChange();
   }
 
   // --- credentials ------------------------------------------------------------------------------------------------
@@ -1034,6 +1049,7 @@ export class ToolkitStore {
         );
       }
     });
+    this.#onResolutionChange();
   }
 
   // --- overrides --------------------------------------------------------------------------------------------------
@@ -1099,6 +1115,7 @@ export class ToolkitStore {
       now,
       by,
     );
+    this.#onResolutionChange();
   }
 
   // --- uploaded documents -----------------------------------------------------------------------------------------
@@ -1177,5 +1194,6 @@ export class ToolkitStore {
       this.#sql.exec(`DELETE FROM toolkit_credentials WHERE owner = ?`, member);
       this.#sql.exec(`DELETE FROM toolkit_sessions WHERE owner = ? OR member = ?`, member, member);
     });
+    this.#onResolutionChange();
   }
 }
