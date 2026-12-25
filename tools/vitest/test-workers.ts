@@ -25,22 +25,16 @@ const positiveInteger = (value: string | undefined): number | undefined => {
   return value !== undefined && Number.isInteger(parsed) && parsed >= 1 ? parsed : undefined;
 };
 
-/**
- * `test.maxWorkers` for a package's Vitest config: honors explicit `COMMISSARY_TEST_WORKERS` or
- * `COMMISSARY_TEST_PACKAGES` everywhere (including CI via `tools/test.sh` so parallel packages do not oversubscribe
- * 4-vCPU runners), falls back to `undefined` (Vitest's default) for standalone single-package CI runs, and uses the
- * local budget otherwise.
- */
+/** `test.maxWorkers` for a package's Vitest config: `undefined` (Vitest's default) in CI, the local budget otherwise. */
 export const testWorkers = (env: NodeJS.ProcessEnv = process.env): number | undefined => {
-  const explicitWorkers = positiveInteger(env.COMMISSARY_TEST_WORKERS);
-  if (explicitWorkers !== undefined) return explicitWorkers;
+  if (env.CI) return undefined;
 
-  const explicitPackages = positiveInteger(env.COMMISSARY_TEST_PACKAGES);
-  if (env.CI && explicitPackages === undefined) return undefined;
+  const packages = positiveInteger(env.COMMISSARY_TEST_PACKAGES) ?? DEFAULT_TEST_PACKAGES;
 
-  const packages = explicitPackages ?? DEFAULT_TEST_PACKAGES;
-
-  return Math.max(1, Math.floor(availableParallelism() / packages));
+  return (
+    positiveInteger(env.COMMISSARY_TEST_WORKERS) ??
+    Math.max(1, Math.floor(availableParallelism() / packages))
+  );
 };
 
 /**
