@@ -5,9 +5,13 @@ description: >-
 inputs:
   cache:
     description: >-
-      Restore and save pnpm's packages ("false" in jobs that hold deploy credentials: they neither read nor write the
-      cache).
+      Restore pnpm's packages ("false" in jobs that hold deploy credentials: they neither read nor write the cache).
     default: "true"
+  cache-save:
+    description: >-
+      Save pnpm's packages in the post action ("true" only on a single designated job on pushes to main so parallel
+      jobs and PRs do not race to save duplicate caches).
+    default: "false"
 runs:
   using: composite
   steps:
@@ -16,5 +20,6 @@ runs:
       with:
         node-version-file: .node-version
         cache: ${{ inputs.cache }}
+        cache-save: ${{ inputs.cache-save }}
         run-install: |
           args: ["--frozen-lockfile"]

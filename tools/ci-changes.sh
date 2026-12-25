@@ -22,19 +22,32 @@ files=""
 known=false
 case "$event" in
 pull_request)
-  # The listing stops at 3,000 files, so a listing that long may be missing code.
-  files="$(gh api --paginate "repos/$repo/pulls/${PR:?PR is required}/files" --jq '.[].filename')"
-  if [ "$(grep -c . <<<"$files")" -lt 3000 ]; then
+  # Prefer local git diff against the merge commit's first parent (checkout fetch-depth: 2): no API call, no 3,000-file
+  # pagination cap, and no pull-requests:read permission needed. Fall back to the REST API when not on a merge commit.
+  if git rev-parse --verify --quiet HEAD^2 >/dev/null 2>&1; then
+    files="$(git diff --name-only HEAD^1 HEAD)"
     known=true
+  elif [ -n "${GH_TOKEN:-}" ]; then
+    # The listing stops at 3,000 files, so a listing that long may be missing code.
+    files="$(gh api --paginate "repos/$repo/pulls/${PR:?PR is required}/files" --jq '.[].filename')"
+    if [ "$(grep -c . <<<"$files")" -lt 3000 ]; then
+      known=true
+    fi
   fi
   ;;
 push)
-  # A new branch has no previous commit to compare with; a comparison lists at most 300 files.
+  # A new branch has no previous commit to compare with; prefer local git diff when BEFORE is present (single-commit
+  # squash merges with fetch-depth: 2), falling back to the REST compare endpoint (at most 300 files).
   if [[ ! "${BEFORE:-}" =~ ^0*$ ]]; then
-    compare="$(gh api "repos/$repo/compare/$BEFORE...${SHA:?SHA is required}")"
-    if [ "$(jq '.files | length' <<<"$compare")" -lt 300 ]; then
-      files="$(jq -r '.files[].filename' <<<"$compare")"
+    if git cat-file -e "${BEFORE}^{commit}" 2>/dev/null; then
+      files="$(git diff --name-only "$BEFORE" HEAD)"
       known=true
+    elif [ -n "${GH_TOKEN:-}" ]; then
+      compare="$(gh api "repos/$repo/compare/$BEFORE...${SHA:?SHA is required}")"
+      if [ "$(jq '.files | length' <<<"$compare")" -lt 300 ]; then
+        files="$(jq -r '.files[].filename' <<<"$compare")"
+        known=true
+      fi
     fi
   fi
   ;;
