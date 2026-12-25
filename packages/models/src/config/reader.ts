@@ -65,24 +65,6 @@ export interface ConfigReaderOptions {
   readonly ttl?: Duration.Input;
 }
 
-export class ConfigReader extends Context.Service<
-  ConfigReader,
-  {
-    /** The current org's config snapshot (cached per org). */
-    readonly get: Effect.Effect<ConfigSnapshot, ConfigStoreError, ModelsEnv | CurrentOrg>;
-    /** Drops the current org's cached snapshot so the next `get` re-reads (use after a local write). */
-    readonly invalidate: Effect.Effect<void, never, CurrentOrg>;
-  }
->()("commissary/config/ConfigReader") {
-  /** Requires a {@link ConfigSource}. */
-  static readonly layer = (options: ConfigReaderOptions = {}) =>
-    Layer.effect(ConfigReader, makeConfigReader(options));
-
-  /** Reads through the ControlPlane Durable Object. */
-  static readonly layerControlPlane = (options: ConfigReaderOptions = {}) =>
-    ConfigReader.layer(options).pipe(Layer.provide(ConfigSource.controlPlane));
-}
-
 export const makeConfigReader = Effect.fnUntraced(function* (options: ConfigReaderOptions) {
   const source = yield* ConfigSource;
   const ttlMillis = Duration.toMillis(options.ttl ?? Duration.seconds(5));
@@ -173,3 +155,24 @@ export const makeConfigReader = Effect.fnUntraced(function* (options: ConfigRead
     }),
   });
 });
+
+export class ConfigReader extends Context.Service<
+  ConfigReader,
+  {
+    /** The current org's config snapshot (cached per org). */
+    readonly get: Effect.Effect<ConfigSnapshot, ConfigStoreError, ModelsEnv | CurrentOrg>;
+    /** Drops the current org's cached snapshot so the next `get` re-reads (use after a local write). */
+    readonly invalidate: Effect.Effect<void, never, CurrentOrg>;
+  }
+>()("commissary/config/ConfigReader") {
+  /** Requires a {@link ConfigSource}. */
+  static readonly layer = (options: ConfigReaderOptions = {}) =>
+    Layer.effect(ConfigReader, makeConfigReader(options));
+
+  /** Reads through the ControlPlane Durable Object. */
+  static readonly layerControlPlane = (options: ConfigReaderOptions = {}) =>
+    ConfigReader.layer(options).pipe(Layer.provide(ConfigSource.controlPlane));
+
+  /** Shared ControlPlane config reader (default 5 s TTL) so Effect's `MemoMap` deduplicates it across layers. */
+  static readonly controlPlane = ConfigReader.layerControlPlane();
+}

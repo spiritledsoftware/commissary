@@ -27,10 +27,7 @@ export type ScheduledTaskServices =
   | WorkerExecutionContext;
 
 /** The config reader (over the org's ControlPlane) and the catalog store of Models' tasks. */
-export const ScheduledTaskLayer = Layer.mergeAll(
-  ConfigReader.layerControlPlane(),
-  CatalogStore.layer,
-);
+export const ScheduledTaskLayer = Layer.mergeAll(ConfigReader.controlPlane, CatalogStore.layer);
 
 export const scheduledTasks: ReadonlyArray<ScheduledTask<ScheduledTaskServices>> = [
   // The model catalog (3 h): the models.dev document, trimmed to the providers Commissary reads, into KV. One document
