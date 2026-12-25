@@ -7,6 +7,7 @@ import { Effect } from "effect";
 import type { OrgDeletionStep } from "@commissary/core";
 import { deleteOrgUsage } from "./usage/d1.ts";
 import { type ModelsBindings, ModelsEnv } from "./env.ts";
+import { invalidateDatePinOrg } from "./executor/claude/date-pin.ts";
 import { orgKvOf } from "./kv.ts";
 
 /** Keys read and deleted per page: each key is one KV call. */
@@ -31,7 +32,11 @@ export const deleteOrgModels =
       const page = await kv.deletePage(KV_PAGE);
       calls += 1 + page.deleted;
 
-      if (page.complete) return { complete: true, calls };
+      if (page.complete) {
+        invalidateDatePinOrg(org);
+
+        return { complete: true, calls };
+      }
     }
   };
 
