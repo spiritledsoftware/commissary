@@ -39,9 +39,13 @@ import {
   ModelRegistry,
   GEMINI_REPLAY_STORE,
   ADVISOR_OWNER_STORE,
+  CLAUDE_DATE_PIN_STORE,
   ModelRegistryLive,
+  makeSessionStateDatePinStore,
   orgAuthIndexer,
   orgSignatureCache,
+  peekDatePinCache,
+  resetDatePinCache,
   resetUsageDb,
   sampleRecord,
   saveVideoBinding,
@@ -484,6 +488,7 @@ const STORES: ReadonlyArray<StoreCase> = [
   storeCase("session state: Gemini API reasoning replay", sessionStateStore(GEMINI_REPLAY_STORE)),
   storeCase("session state: Vertex reasoning replay", sessionStateStore(VERTEX_REPLAY_STORE)),
   storeCase("session state: Claude advisor owners", sessionStateStore(ADVISOR_OWNER_STORE)),
+  storeCase("session state: Claude date pin", sessionStateStore(CLAUDE_DATE_PIN_STORE)),
 
   // Worker caches: the per-isolate ones that hold org data.
   storeCase("worker cache: signatures", {
@@ -598,6 +603,29 @@ const STORES: ReadonlyArray<StoreCase> = [
         await registry.platform.setOrgSuspended(org.slug, false, Date.now());
         forgetStanding({ org: org.id });
       }
+    },
+  }),
+
+  // The Claude date-pin per-isolate cache: `resolve` anchors and caches per org; reads check isolation without
+  // mutating unwritten orgs, and once written verify `resolve` serves the org's own cached pin.
+  storeCase("worker cache: Claude date pin", {
+    write: async (org, name, value) => {
+      const store = makeSessionStateDatePinStore();
+      const anchored = await inOrg(org, store.resolve("iso-caller", name, value));
+
+      expect(anchored).toBe(value);
+    },
+    read: async (org, name) => {
+      const cached = await inOrg(org, peekDatePinCache("iso-caller", name));
+
+      if (cached === undefined) return undefined;
+
+      const store = makeSessionStateDatePinStore();
+
+      return await inOrg(org, store.resolve("iso-caller", name, "probe-different-date"));
+    },
+    after: async () => {
+      resetDatePinCache();
     },
   }),
 

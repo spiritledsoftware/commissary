@@ -27,6 +27,14 @@ export {
 // The SessionState store of Claude advisor block owners.
 export { ADVISOR_OWNER_STORE } from "../src/executor/claude/advisor-owners.ts";
 
+// The SessionState store and isolate cache helpers of Claude session date pins.
+export {
+  CLAUDE_DATE_PIN_STORE,
+  makeSessionStateDatePinStore,
+  peekDatePinCache,
+  resetDatePinCache,
+} from "../src/executor/claude/date-pin.ts";
+
 export { resetUsageDb, sampleRecord, statementsOf } from "./support/usage.ts";
 
 export { makeServiceAccount, type TestServiceAccount } from "./support/vertex.ts";
