@@ -45,6 +45,14 @@ const rows = async () =>
       .all<UsageRow>()
   ).results;
 
+const explain = async (sql: string, params: ReadonlyArray<unknown> = []): Promise<string[]> =>
+  (
+    await db
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .bind(...params)
+      .all<{ readonly detail: string }>()
+  ).results.map((row) => row.detail);
+
 describe("D1 usage sink & writes", () => {
   effectIt.effect(
     "persists via ctx.waitUntil, swallows D1 errors with warning, and writes failures idempotently without body",
@@ -360,4 +368,69 @@ describe("D1 retention & org purge", () => {
         expect(yield* Effect.promise(rows)).toEqual([]);
       }),
   );
+});
+
+describe("D1 usage schema indexes & query plans", () => {
+  it("retains only the 5 org-scoped secondary indexes and keeps core read/delete queries indexed", async () => {
+    const indexes = (
+      await db
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'usage_records' AND name NOT LIKE 'sqlite_autoindex_%' ORDER BY name",
+        )
+        .all<{ readonly name: string }>()
+    ).results.map((row) => row.name);
+
+    expect(indexes).toEqual([
+      "usage_records_org",
+      "usage_records_org_area",
+      "usage_records_org_member",
+      "usage_records_org_unexported_models",
+      "usage_records_org_unpriced",
+    ]);
+
+    const plans = {
+      listByOrgArea: await explain(
+        "SELECT * FROM usage_records WHERE org_id = ?1 AND area = ?2 ORDER BY requested_at DESC, request_id DESC LIMIT 101",
+        [GLOBAL_ORG, "models"],
+      ),
+      listByOrgModel: await explain(
+        "SELECT * FROM usage_records WHERE org_id = ?1 AND area = ?2 AND model = ?3 AND requested_at >= ?4 ORDER BY requested_at DESC, request_id DESC LIMIT 101",
+        [GLOBAL_ORG, "models", "gpt-5", 1_700_000_000_000],
+      ),
+      listByOrgAuth: await explain(
+        "SELECT DISTINCT auth_id FROM usage_records WHERE org_id = ?1 AND area = ?2",
+        [GLOBAL_ORG, "models"],
+      ),
+      listByOrgMember: await explain(
+        "SELECT * FROM usage_records WHERE org_id = ?1 AND member_id = ?2 ORDER BY requested_at DESC, request_id DESC LIMIT 101",
+        [GLOBAL_ORG, "m1"],
+      ),
+      popQueue: await explain(
+        "SELECT * FROM usage_records WHERE org_id = ?1 AND exported_at IS NULL AND area = 'models' ORDER BY requested_at ASC, request_id ASC LIMIT 10",
+        [GLOBAL_ORG],
+      ),
+      unpriced: await explain(
+        "SELECT provider, model, COUNT(*) AS requests FROM usage_records WHERE org_id = ?1 AND area = ?2 AND unpriced = 1 GROUP BY provider, model",
+        [GLOBAL_ORG, "models"],
+      ),
+      prune: await explain(
+        "SELECT request_id FROM usage_records WHERE org_id = ?1 AND requested_at < ?2 ORDER BY requested_at ASC LIMIT 5000",
+        [GLOBAL_ORG, 1_700_000_000_000],
+      ),
+      deleteOrg: await explain(
+        "SELECT request_id FROM usage_records WHERE org_id = ?1 LIMIT 5000",
+        [GLOBAL_ORG],
+      ),
+    };
+
+    for (const [name, details] of Object.entries(plans)) {
+      const joined = details.join(" | ");
+      expect(joined, `${name} should use an org-scoped index`).toMatch(
+        /USING (?:COVERING )?INDEX usage_records_org/,
+      );
+      expect(joined, `${name} must not full-scan usage_records`).not.toMatch(
+        /\bSCAN usage_records\b/,
+      );
+    }
+  });
 });
