@@ -137,15 +137,35 @@ export const resolveTools = (set: ToolSet): Resolution => {
   );
 
   const active = inSet.filter((toolkit) => !shadowed.has(toolkit.id));
-  const overrides = new Map(set.overrides.map((o) => [stableId(o.toolkitId, o.upstreamName), o]));
+  const toolsByToolkit = new Map<string, Array<StoredTool>>();
+
+  for (const tool of set.tools) {
+    const group = toolsByToolkit.get(tool.toolkitId);
+
+    if (group === undefined) toolsByToolkit.set(tool.toolkitId, [tool]);
+    else group.push(tool);
+  }
+
+  const overrides = new Map<string, ToolOverride>();
+  const overridesByToolkit = new Map<string, Array<ToolOverride>>();
+
+  for (const override of set.overrides) {
+    overrides.set(stableId(override.toolkitId, override.upstreamName), override);
+    const group = overridesByToolkit.get(override.toolkitId);
+
+    if (group === undefined) overridesByToolkit.set(override.toolkitId, [override]);
+    else group.push(override);
+  }
+
   const listed: Array<ResolvedTool> = [];
   const missing: Array<ResolvedTool> = [];
 
   for (const toolkit of active) {
-    const tools = set.tools.filter((tool) => tool.toolkitId === toolkit.id);
-    const names = new Set(tools.map((tool) => tool.upstreamName));
+    const tools = toolsByToolkit.get(toolkit.id) ?? [];
+    const names = new Set<string>();
 
-    for (const tool of tools)
+    for (const tool of tools) {
+      names.add(tool.upstreamName);
       listed.push(
         resolved(
           toolkit,
@@ -154,9 +174,10 @@ export const resolveTools = (set: ToolSet): Resolution => {
           overrides.get(stableId(toolkit.id, tool.upstreamName)),
         ),
       );
+    }
 
-    for (const override of set.overrides)
-      if (override.toolkitId === toolkit.id && !names.has(override.upstreamName))
+    for (const override of overridesByToolkit.get(toolkit.id) ?? [])
+      if (!names.has(override.upstreamName))
         missing.push(resolved(toolkit, override.upstreamName, undefined, override));
   }
 
