@@ -76,9 +76,18 @@ export interface CountedRequest {
 const billingPage = (env: BillingBindings, org: OrgId): Effect.Effect<string> =>
   panelPageUrl(env, org, "billing", "the billing page of the panel");
 
-const groups = new Intl.NumberFormat("en-US");
+let groupsFormat: Intl.NumberFormat | undefined;
 
-const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
+const formatGroups = (value: number): string =>
+  (groupsFormat ??= new Intl.NumberFormat("en-US")).format(value);
+
+let dollarsFormat: Intl.NumberFormat | undefined;
+
+const formatDollars = (value: number): string =>
+  (dollarsFormat ??= new Intl.NumberFormat("en-US", {
+    style: "currency",
+    currency: "USD",
+  })).format(value);
 
 /**
  * The start of a refusal of free usage: the plan whose free usage is used up, and whether a failed payment put it
@@ -92,7 +101,7 @@ const heldTo = (pastDue: boolean): string =>
 /** What a refusal says: the limit, when it starts over and where to see usage. */
 const refusalMessage = (refusal: CachedRefusal, resetsAt: string): string => {
   if (refusal.limit === "billing_cap")
-    return `The billing cap of ${dollars.format(refusal.allowed)} a month is reached: use that would be billed is refused until ${resetsAt} unless an org owner raises or removes the cap. Plan and usage: ${refusal.page}`;
+    return `The billing cap of ${formatDollars(refusal.allowed)} a month is reached: use that would be billed is refused until ${resetsAt} unless an org owner raises or removes the cap. Plan and usage: ${refusal.page}`;
 
   const held = heldTo(refusal.pastDue);
   const usage = `Plan and usage: ${refusal.page}`;
@@ -107,7 +116,7 @@ const refusalMessage = (refusal: CachedRefusal, resetsAt: string): string => {
       ? "requests and tool calls"
       : `${refusal.limit === "browser_hours" ? "browser" : "computer"} ${one ? "hour" : "hours"}`;
 
-  return `${held} Free plan's ${groups.format(refusal.allowed)} ${unit} a month ${one ? "is" : "are"} used up; free usage starts over at ${resetsAt}. ${usage}`;
+  return `${held} Free plan's ${formatGroups(refusal.allowed)} ${unit} a month ${one ? "is" : "are"} used up; free usage starts over at ${resetsAt}. ${usage}`;
 };
 
 /** What a refused ceiling says: how many the plan lets the org have open at once, and where to see usage. */
@@ -126,7 +135,7 @@ const ceilingMessage = (refusal: CeilingLimit, page: string): string => {
       ? ["concurrent browser sessions", "concurrent browser session"]
       : ["concurrent computers", "concurrent computer"];
 
-  return `The plan allows ${groups.format(refusal.allowed)} ${refusal.allowed === 1 ? one : many}, and that many are open: close one to open another.${held} ${usage}`;
+  return `The plan allows ${formatGroups(refusal.allowed)} ${refusal.allowed === 1 ? one : many}, and that many are open: close one to open another.${held} ${usage}`;
 };
 
 /** The refusal of a request at `now`: what the month allows, when it starts over and where to see usage. */

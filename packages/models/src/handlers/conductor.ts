@@ -687,7 +687,7 @@ export const conduct = <T, R>(
 
           const picked = pick.success;
           tried.push(picked.credential.id);
-          const executor = executors.get(picked.credential.provider);
+          const executor = yield* executors.get(picked.credential.provider);
 
           if (executor === undefined) {
             const error = new ExecutionError({

@@ -15,7 +15,7 @@ import {
   PROTECTED_RESOURCE_METADATA_PATH,
   protectedResourceMetadata,
 } from "./config.ts";
-import { type McpTokenUnavailable, resolveAccessToken } from "./server.ts";
+import type { McpTokenUnavailable } from "./server.ts";
 
 type RequestHeaders = Readonly<Record<string, string | undefined>>;
 
@@ -42,6 +42,8 @@ export const withMcpAccessToken = (
     )
       return headers;
 
+    // Load `@cloudflare/workers-oauth-provider` lazily so non-OAuth requests and cold Worker startup skip it (#426).
+    const { resolveAccessToken } = yield* Effect.promise(() => import("./server.ts"));
     const key = yield* resolveAccessToken(config, token);
 
     return key === undefined ? headers : { ...headers, authorization: `Bearer ${key}` };

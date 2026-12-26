@@ -405,7 +405,10 @@ describe("401 credential refresh", () => {
       countTokens: execute,
     };
 
-    return Layer.succeed(ExecutorRegistry, ExecutorRegistry.of({ get: () => executor }));
+    return Layer.succeed(
+      ExecutorRegistry,
+      ExecutorRegistry.of({ get: () => Effect.succeed(executor) }),
+    );
   };
 
   it.effect(
