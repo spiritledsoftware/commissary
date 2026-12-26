@@ -30,6 +30,7 @@ import {
   authIndexOf,
   ConfigReader,
   insertUsageRecord,
+  invalidateAntigravityHints,
   listUsageRecords,
   loadAntigravityHints,
   loadVideoBinding,
@@ -460,11 +461,13 @@ const STORES: ReadonlyArray<StoreCase> = [
     },
   }),
   storeCase("kv: Antigravity model entitlements", {
-    write: async (org, name, value) =>
+    write: async (org, name, value) => {
       await orgKv(env.CACHE, org.id).put(
         antigravityModelsName(name),
         JSON.stringify({ hints: { modelIds: [value], webSearchModelIds: [] }, fetchedAt: 1 }),
-      ),
+      );
+      invalidateAntigravityHints(org.id, name);
+    },
     read: async (org, name) =>
       (await loadAntigravityHints(orgKv(env.CACHE, org.id), [name])).get(name)?.modelIds?.at(0),
   }),

@@ -297,6 +297,25 @@ export type ResetGrantTargetResult =
   | { readonly ok: false; readonly error: "unsupported"; readonly provider: string }
   | { readonly ok: false; readonly error: "unavailable"; readonly message: string };
 
+/**
+ * Answer of `ModelsPart.readModelRegistryInputs(sinceVersion)`: either `{ unchanged: true }` when nothing affecting
+ * the org's model registry (config, credentials/availability state, private keys, grants, teams) moved since
+ * `sinceVersion`, or the full inputs (`sources`, `grants`, and `configVersion` so callers can tell whether their
+ * cached `Config` is still current).
+ */
+export type ModelRegistryInputsWire =
+  | {
+      readonly version: number;
+      readonly unchanged: true;
+    }
+  | {
+      readonly version: number;
+      readonly unchanged: false;
+      readonly configVersion: number;
+      readonly sources: ReadonlyArray<ModelSource>;
+      readonly grants: GrantTable;
+    };
+
 export type SetDisabledResult =
   | { readonly ok: true; readonly via?: "config:excluded-models" }
   | {
@@ -368,11 +387,18 @@ export class ModelsPart implements ControlPlanePart {
    */
   readonly #outbound: OutboundPolicy;
   #configView: ConfigView | undefined;
+  /**
+   * Monotonic counter bumped on every write affecting the model registry (config, credentials, availability state,
+   * private keys, grants, teams). Seeded from the clock (1000 slots/ms, like `CredentialPool.#dispatchSeq`) so a
+   * restarted Durable Object never collides with a version an isolate cached before eviction.
+   */
+  #registryVersion: number;
 
   constructor(ctx: DurableObjectState, env: ModelsPartEnv, core: OrgCore) {
     this.#ctx = ctx;
     this.#core = core;
     this.#org = core.org;
+    this.#registryVersion = Math.max(1, Date.now() * 1000);
     this.#authIndex = (credentialId) => orgAuthIndexer(env, this.#org)(credentialId);
     this.#outbound = outboundPolicy({ hosts: [env.OWN_HOSTS] });
     const transaction = <T>(body: () => T): T => core.transaction(body);
@@ -398,6 +424,7 @@ export class ModelsPart implements ControlPlanePart {
         }),
       decorate: (credential) => this.#refresh.decorate(credential),
       spend: this.#spend.ledger(),
+      onChange: () => this.#bumpRegistryVersion(),
     });
     this.#refresh = new RefreshManager({
       host: this.#pool,
@@ -475,6 +502,12 @@ export class ModelsPart implements ControlPlanePart {
   /** Deletes the part's tables (their indexes go with them): the org was deleted (`wipeOrg`). */
   wipe(): void {
     for (const table of MODELS_TABLES) this.#ctx.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    this.#bumpRegistryVersion();
+  }
+
+  /** Bumps the monotonic version checked by `readModelRegistryInputs(sinceVersion)`. */
+  #bumpRegistryVersion(): void {
+    this.#registryVersion += 1;
   }
 
   /**
@@ -498,16 +531,19 @@ export class ModelsPart implements ControlPlanePart {
     if (removed.length > 0) await this.#rearm();
 
     if (how === "removed") this.#modelGrants.forget({ kind: "member", id: member });
+    this.#bumpRegistryVersion();
   }
 
   /** Grants that named the team go with it (the base forgets its Spend limits). */
   teamDeleted(team: string): void {
     this.#modelGrants.forget({ kind: "team", id: team });
+    this.#bumpRegistryVersion();
   }
 
   /** Who is in which team moved: the members' reach changes with it. */
   teamMembersChanged(): void {
     this.#modelGrants.membershipChanged();
+    this.#bumpRegistryVersion();
   }
 
   /** The base forgets a deleted key's Spend limits and counters. */
@@ -571,7 +607,11 @@ export class ModelsPart implements ControlPlanePart {
     change: PriceOverrideChange,
     by: string,
   ): WriteResult<{ readonly id: string; readonly revision: number }> {
-    return this.#config.writePriceOverride(change, by);
+    const result = this.#config.writePriceOverride(change, by);
+
+    if (result.ok) this.#bumpRegistryVersion();
+
+    return result;
   }
 
   /** Writes settings entries, each at the revision it names (`config/store.ts`); `by` is the writing principal. */
@@ -579,7 +619,11 @@ export class ModelsPart implements ControlPlanePart {
     changes: ReadonlyArray<SettingChange>,
     by: string,
   ): WriteResult<{ readonly revisions: Readonly<Record<string, number>> }> {
-    return this.#config.writeSettings(changes, by);
+    const result = this.#config.writeSettings(changes, by);
+
+    if (result.ok) this.#bumpRegistryVersion();
+
+    return result;
   }
 
   /** Writes or deletes (`value: null`) one channel's model aliases or exclusions at the revision it names. */
@@ -590,7 +634,11 @@ export class ModelsPart implements ControlPlanePart {
     value: Schema.MutableJson | null,
     by: string,
   ): WriteResult<{ readonly revision: number }> {
-    return this.#config.writeChannelRule(kind, channel, revision, value, by);
+    const result = this.#config.writeChannelRule(kind, channel, revision, value, by);
+
+    if (result.ok) this.#bumpRegistryVersion();
+
+    return result;
   }
 
   /** Writes or deletes one key group with its provider keys at the revision it names. */
@@ -598,7 +646,11 @@ export class ModelsPart implements ControlPlanePart {
     change: KeyGroupChange,
     by: string,
   ): WriteResult<{ readonly id: string; readonly revision: number }> {
-    return this.#config.writeKeyGroup(change, by);
+    const result = this.#config.writeKeyGroup(change, by);
+
+    if (result.ok) this.#bumpRegistryVersion();
+
+    return result;
   }
 
   /**
@@ -607,7 +659,11 @@ export class ModelsPart implements ControlPlanePart {
    * (`conflict` when another write landed since).
    */
   importConfig(text: string, by: string, basedOn?: number): ImportResult {
-    return this.#config.importDocument(text, by, basedOn);
+    const result = this.#config.importDocument(text, by, basedOn);
+
+    if (result.ok) this.#bumpRegistryVersion();
+
+    return result;
   }
 
   // --- grants (ADR 0023, `grants/store.ts`) -----------------------------------------------------------------------
@@ -627,7 +683,11 @@ export class ModelsPart implements ControlPlanePart {
   ): WriteResult<{ readonly id: string; readonly revision: number }> {
     this.#core.seedPlatformAdmins();
 
-    return this.#modelGrants.write(change, by, (subject) => this.#missingSubject(subject));
+    const result = this.#modelGrants.write(change, by, (subject) => this.#missingSubject(subject));
+
+    if (result.ok) this.#bumpRegistryVersion();
+
+    return result;
   }
 
   #missingSubject(subject: GrantSubject): string | undefined {
@@ -681,6 +741,25 @@ export class ModelsPart implements ControlPlanePart {
    */
   listModelSources(scope: Scope): ModelSource[] {
     return this.#pool.modelSources().filter((source) => reaches(scope, source.owner, "reach"));
+  }
+
+  /**
+   * Combined registry inputs (`listModelSources(FULL_ACCESS)` + `grantTable()`) gated by `#registryVersion`, mirroring
+   * `getConfig(sinceVersion)`. When `sinceVersion` matches the current version, answers `{ unchanged: true }` in one
+   * tiny RPC without serializing sources or grants.
+   */
+  readModelRegistryInputs(sinceVersion?: number): ModelRegistryInputsWire {
+    if (sinceVersion !== undefined && sinceVersion === this.#registryVersion) {
+      return { version: this.#registryVersion, unchanged: true };
+    }
+
+    return {
+      version: this.#registryVersion,
+      unchanged: false,
+      configVersion: this.#config.version(),
+      sources: this.listModelSources(FULL_ACCESS),
+      grants: this.grantTable(),
+    };
   }
 
   /**
@@ -1131,14 +1210,20 @@ export class ModelsPart implements ControlPlanePart {
 
     // A private key is not in the org's config: its owner's sealed group holds it.
     if (credential.owner !== undefined) {
-      return this.#privateKeys.setKeyExcludedAll(credential.id, disabled) === undefined
-        ? { ok: false, error: "not_found" }
-        : { ok: true, via: "config:excluded-models" };
+      if (this.#privateKeys.setKeyExcludedAll(credential.id, disabled) === undefined)
+        return { ok: false, error: "not_found" };
+      this.#bumpRegistryVersion();
+
+      return { ok: true, via: "config:excluded-models" };
     }
 
     const stored = this.#config.setKeyExcludedAll(credential.id, disabled, by);
 
-    if (stored.ok) return { ok: true, via: "config:excluded-models" };
+    if (stored.ok) {
+      this.#bumpRegistryVersion();
+
+      return { ok: true, via: "config:excluded-models" };
+    }
 
     return stored.error === "not_found"
       ? { ok: false, error: "not_found" }
@@ -1274,14 +1359,23 @@ export class ModelsPart implements ControlPlanePart {
     const owner = change.id === undefined ? undefined : this.#privateKeys.ownerOf(change.id);
 
     // Deleting a private group is for its owner at any time, and for org admins (ADR 0023).
-    if (change.group === null && owner !== undefined && (viewer.admin || owner === viewer.member))
-      return this.#privateKeys.write(owner, change, by);
+    if (change.group === null && owner !== undefined && (viewer.admin || owner === viewer.member)) {
+      const deleted = this.#privateKeys.write(owner, change, by);
+
+      if (deleted.ok) this.#bumpRegistryVersion();
+
+      return deleted;
+    }
 
     const refused = this.#privateKeyRefusal(viewer);
 
     if (refused !== undefined) return refused;
 
-    return this.#privateKeys.write(viewer.member ?? "", change, by);
+    const written = this.#privateKeys.write(viewer.member ?? "", change, by);
+
+    if (written.ok) this.#bumpRegistryVersion();
+
+    return written;
   }
 
   /**

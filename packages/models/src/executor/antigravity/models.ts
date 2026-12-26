@@ -26,7 +26,7 @@ import {
   type JsonObject,
   tryParseJson,
 } from "@commissary/json";
-import { CurrentOrg, type OrgKv, sha256Hex } from "@commissary/core";
+import { CurrentOrg, makeOrgCache, type OrgId, type OrgKv, sha256Hex } from "@commissary/core";
 import { shortDigest } from "../../credentials/grant-digest.ts";
 import { deploymentKvOf, orgKvOf } from "../../kv.ts";
 import { controlPlaneOf } from "@commissary/state";
@@ -392,41 +392,110 @@ export const antigravityCatalogScope = (
 /** Go `readAntigravityModelEnumDoc`: a stored catalog over 2 MiB is not read. */
 const MAX_MODELS_RECORD_BYTES = 2 << 20;
 
+/**
+ * How long an isolate reuses loaded Antigravity hints per `(org, credentialId)` before re-reading KV.
+ * The cron task only refreshes `ag:models:*` every 3 h (`CATALOG_TTL_MS`), so re-reading KV on every 5 s registry
+ * refresh is wasted subrequest traffic; local cron writes invalidate the entry immediately.
+ */
+export const ANTIGRAVITY_HINTS_CACHE_TTL_MS = 5 * 60_000;
+
+const MAX_CACHED_HINTS = 1024;
+
+interface CachedAntigravityHints {
+  readonly raw: string | null;
+  readonly hints: AntigravityModelHints | undefined;
+  readonly expiresAt: number;
+}
+
+const hintsCache = makeOrgCache<CachedAntigravityHints>(MAX_CACHED_HINTS);
+
+/** Drops cached Antigravity hints for one credential of `org`, or for every credential of `org` when omitted. */
+export const invalidateAntigravityHints = (org: OrgId, credentialId?: string): void => {
+  if (credentialId === undefined) hintsCache.deleteWhere((entryOrg) => entryOrg === org);
+  else hintsCache.delete(org, credentialId);
+};
+
 // A UTF-8 character takes one to three bytes per UTF-16 unit, so only a record in between needs encoding.
 const tooLarge = (raw: string): boolean =>
   raw.length > MAX_MODELS_RECORD_BYTES ||
   (raw.length * 3 > MAX_MODELS_RECORD_BYTES && utf8Length(raw) > MAX_MODELS_RECORD_BYTES);
+
+type ReadModelsRecordResult =
+  | { readonly ok: true; readonly raw: string | null; readonly record: ModelsRecord | undefined }
+  | { readonly ok: false };
+
+const readModelsRecordResult = async (
+  kv: OrgKv,
+  credentialId: string,
+): Promise<ReadModelsRecordResult> => {
+  let raw: string | null;
+
+  try {
+    raw = await kv.get(antigravityModelsName(credentialId));
+  } catch {
+    return { ok: false };
+  }
+
+  if (raw === null || tooLarge(raw)) return { ok: true, raw, record: undefined };
+
+  try {
+    // SAFETY: the cron task only stores `ModelsRecord` values under this key (see `refreshAntigravityModels`).
+    return { ok: true, raw, record: JSON.parse(raw) as ModelsRecord };
+  } catch {
+    return { ok: true, raw, record: undefined };
+  }
+};
 
 /** The stored record of one credential (best effort; one over 2 MiB counts as none). */
 export const readModelsRecord = async (
   kv: OrgKv,
   credentialId: string,
 ): Promise<ModelsRecord | undefined> => {
-  try {
-    const raw = await kv.get(antigravityModelsName(credentialId));
+  const result = await readModelsRecordResult(kv, credentialId);
 
-    if (raw !== null && tooLarge(raw)) return undefined;
-
-    // SAFETY: the cron task only stores `ModelsRecord` values under this key (see `writeRecord`).
-    return raw === null ? undefined : (JSON.parse(raw) as ModelsRecord);
-  } catch {
-    return undefined;
-  }
+  return result.ok ? result.record : undefined;
 };
 
-/** Reads the stored entitlements of the given Antigravity credentials of `org` (best effort). */
+/**
+ * Reads the stored entitlements of the given Antigravity credentials of `org` (best effort), cached per isolate and
+ * `(org, credentialId)` for {@link ANTIGRAVITY_HINTS_CACHE_TTL_MS}.
+ */
 export const loadAntigravityHints = async (
   kv: OrgKv | undefined,
   credentialIds: ReadonlyArray<string>,
+  now: number = Date.now(),
 ): Promise<ReadonlyMap<string, AntigravityModelHints>> => {
   const out = new Map<string, AntigravityModelHints>();
 
   if (kv === undefined) return out;
   await Promise.all(
     credentialIds.map(async (id) => {
-      const record = await readModelsRecord(kv, id);
+      const cached = hintsCache.get(kv.org, id);
 
-      if (record?.hints !== undefined) out.set(id, record.hints);
+      if (cached !== undefined && now < cached.expiresAt) {
+        if (cached.hints !== undefined) out.set(id, cached.hints);
+
+        return;
+      }
+
+      const result = await readModelsRecordResult(kv, id);
+
+      if (!result.ok) {
+        if (cached?.hints !== undefined) out.set(id, cached.hints);
+
+        return;
+      }
+
+      const hints =
+        cached !== undefined && cached.raw === result.raw ? cached.hints : result.record?.hints;
+
+      hintsCache.set(kv.org, id, {
+        raw: result.raw,
+        hints,
+        expiresAt: now + ANTIGRAVITY_HINTS_CACHE_TTL_MS,
+      });
+
+      if (hints !== undefined) out.set(id, hints);
     }),
   );
 
@@ -437,13 +506,14 @@ export const loadAntigravityHints = async (
 export const withAntigravityHints = async (
   kv: OrgKv | undefined,
   sources: ReadonlyArray<ModelSource>,
+  now: number = Date.now(),
 ): Promise<ReadonlyArray<ModelSource>> => {
   const ids = sources.flatMap((source) =>
     source.provider.trim().toLowerCase() === "antigravity" ? [source.id] : [],
   );
 
   if (ids.length === 0) return sources;
-  const hints = await loadAntigravityHints(kv, ids);
+  const hints = await loadAntigravityHints(kv, ids, now);
 
   if (hints.size === 0) return sources;
 
@@ -588,7 +658,10 @@ export const refreshAntigravityModels = Effect.gen(function* () {
 
     yield* Effect.tryPromise(() =>
       kv.put(antigravityModelsName(source.id), JSON.stringify(record)),
-    ).pipe(Effect.catch(() => Effect.logWarning("antigravity model catalog could not be stored")));
+    ).pipe(
+      Effect.tap(() => Effect.sync(() => invalidateAntigravityHints(org, source.id))),
+      Effect.catch(() => Effect.logWarning("antigravity model catalog could not be stored")),
+    );
     results.push({ id: source.id, status: outcome.status });
   }
 

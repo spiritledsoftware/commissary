@@ -67,6 +67,10 @@ export {
   makeMemoryAntigravityState,
 } from "../src/executor/antigravity/state.ts";
 
-export { antigravityModelsName, loadAntigravityHints } from "../src/executor/antigravity/models.ts";
+export {
+  antigravityModelsName,
+  invalidateAntigravityHints,
+  loadAntigravityHints,
+} from "../src/executor/antigravity/models.ts";
 
 export { makeKvSignatureStore, orgSignatureCache } from "../src/signature/store.ts";

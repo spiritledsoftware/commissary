@@ -35,7 +35,7 @@ import {
   shouldSkipCredentialCooldown,
 } from "./cooldown/classify.ts";
 import { grantDigestOf } from "./grant-digest.ts";
-import { type Credential, type CredentialState, emptyState } from "./model.ts";
+import { type Credential, type CredentialState, type ModelState, emptyState } from "./model.ts";
 import { MerklePrefixMatcher } from "../session-routing/matcher.ts";
 import type { SpendPolicy } from "@commissary/state/spend";
 import { SessionCache } from "./selection/affinity.ts";
@@ -129,6 +129,11 @@ export interface PoolOptions {
    * scopes to charge, `report` charges the attempt's cost to them. Absent: nothing is limited.
    */
   readonly spend?: SpendPolicy;
+  /**
+   * Notified whenever credentials or registry-visible availability/cooldown state change (used by `ModelsPart` to bump
+   * its monotonic `#registryVersion`). Steady-state healthy `report` calls do not fire it.
+   */
+  readonly onChange?: () => void;
 }
 
 /** A stored (auth file) credential with its runtime state: the unit the refresh manager works on. */
@@ -180,6 +185,7 @@ export class CredentialPool {
   readonly #privateCredentials: () => boolean;
   readonly #privateKeys: NonNullable<PoolOptions["privateKeys"]>;
   readonly #spend: SpendPolicy | undefined;
+  readonly #onChange: () => void;
   readonly #rotation = new RotationState();
   readonly #affinity = new SessionCache();
   readonly #lcp = new MerklePrefixMatcher();
@@ -206,6 +212,7 @@ export class CredentialPool {
     this.#privateCredentials = options.privateCredentials ?? (() => true);
     this.#privateKeys = options.privateKeys ?? (() => ({ version: 0, configs: [] }));
     this.#spend = options.spend;
+    this.#onChange = options.onChange ?? (() => {});
     // Forced cooldowns stored before their deadline was persisted keep their protection.
     this.#states = new Map(
       [...options.store.loadStates()].map(([id, state]) => [
@@ -316,6 +323,7 @@ export class CredentialPool {
   /** The org setting on private credentials changed: derive the credentials again. */
   invalidate(): void {
     this.#invalidate();
+    this.#onChange();
   }
 
   #state(id: string): CredentialState {
@@ -486,6 +494,8 @@ export class CredentialPool {
 
     // A TOS_VIOLATION disables the auth file too and keeps its appeal details there (`persistTOSAppealMetadata`):
     // it stays off until an operator enables it again.
+    let tosDisabled = false;
+
     if (
       !result.success &&
       isTosViolationResult(result.error) &&
@@ -495,7 +505,10 @@ export class CredentialPool {
       this.#store.setDisabled(credential.id, true, result.credentialMetadata ?? {});
       this.#invalidateBindings(credential.id);
       this.#invalidate();
+      tosDisabled = true;
     }
+
+    if (tosDisabled || registryStateChanged(previous, next)) this.#onChange();
 
     if (result.success) {
       for (const key of lease.affinityKeys ?? []) this.#affinity.touch(key, credential.id, now);
@@ -553,16 +566,23 @@ export class CredentialPool {
     const stored = this.#store.get(id);
 
     if (stored === undefined) return undefined;
+    let changed = false;
 
     if (change.metadata !== undefined) {
       this.#store.upsert(id, stored.provider, change.metadata, { mergeExisting: false });
       this.#invalidate();
+      changed = true;
     }
 
     if (change.state !== undefined) {
+      const previous = this.#state(id);
       this.#states.set(id, change.state);
       this.#store.saveState(id, change.state);
+
+      if (registryStateChanged(previous, change.state)) changed = true;
     }
+
+    if (changed) this.#onChange();
 
     return this.refreshTarget(id);
   }
@@ -650,6 +670,7 @@ export class CredentialPool {
     this.#states.set(id, reset.state);
     this.#cooldownMarks.delete(id);
     this.#store.saveState(id, reset.state);
+    this.#onChange();
 
     return { models: reset.models };
   }
@@ -682,6 +703,8 @@ export class CredentialPool {
       this.#invalidateBindings(parsed.id);
     }
 
+    this.#onChange();
+
     return {
       ok: true,
       id: parsed.id,
@@ -701,6 +724,7 @@ export class CredentialPool {
       this.#invalidateBindings(id);
       this.#rotation.forget(id);
       this.#invalidate();
+      this.#onChange();
     }
 
     return removed;
@@ -722,7 +746,10 @@ export class CredentialPool {
       this.#rotation.forget(id);
     }
 
-    if (removed.length > 0) this.#invalidate();
+    if (removed.length > 0) {
+      this.#invalidate();
+      this.#onChange();
+    }
 
     return removed;
   }
@@ -743,7 +770,10 @@ export class CredentialPool {
     if (disabled) for (const id of applied) this.#invalidateBindings(id);
     else for (const id of applied) this.#clearTosViolation(id);
 
-    if (applied.length > 0) this.#invalidate();
+    if (applied.length > 0) {
+      this.#invalidate();
+      this.#onChange();
+    }
 
     return applied;
   }
@@ -759,6 +789,7 @@ export class CredentialPool {
     if (disabled) this.#invalidateBindings(id);
     else this.#clearTosViolation(id);
     this.#invalidate();
+    this.#onChange();
 
     return "ok";
   }
@@ -776,6 +807,76 @@ export class CredentialPool {
     this.#store.deleteState(id);
   }
 }
+
+/** Whether `modelState` is completely healthy (carries no suspension, cooldown, quota, or error that `projectModel` inspects). */
+const isHealthyModelState = (state: ModelState | undefined): boolean =>
+  state === undefined ||
+  (state.status !== "disabled" &&
+    !state.unavailable &&
+    state.nextRetryAfter === 0 &&
+    !state.quota.exceeded &&
+    state.quota.nextRecoverAt === 0 &&
+    state.lastError === undefined);
+
+const sameModelProjectionState = (
+  previous: ModelState | undefined,
+  next: ModelState | undefined,
+): boolean => {
+  if (isHealthyModelState(previous) && isHealthyModelState(next)) return true;
+
+  if (previous === undefined || next === undefined) return false;
+
+  return (
+    previous.status === next.status &&
+    previous.statusMessage === next.statusMessage &&
+    previous.unavailable === next.unavailable &&
+    previous.nextRetryAfter === next.nextRetryAfter &&
+    previous.quota.exceeded === next.quota.exceeded &&
+    previous.quota.reason === next.quota.reason &&
+    previous.quota.nextRecoverAt === next.quota.nextRecoverAt &&
+    previous.quota.observedAt === next.quota.observedAt &&
+    previous.lastError?.httpStatus === next.lastError?.httpStatus &&
+    previous.lastError?.code === next.lastError?.code &&
+    previous.lastError?.message === next.lastError?.message
+  );
+};
+
+/**
+ * Whether any field of `CredentialState` that `ModelRegistry`'s `projectModel` inspects changed between `previous` and
+ * `next`. Normal healthy request completions only update timestamps/counters and return `false`.
+ */
+const registryStateChanged = (previous: CredentialState, next: CredentialState): boolean => {
+  if (
+    previous.status !== next.status ||
+    previous.statusMessage !== next.statusMessage ||
+    previous.unavailable !== next.unavailable ||
+    previous.nextRetryAfter !== next.nextRetryAfter ||
+    previous.nextRefreshAfter !== next.nextRefreshAfter ||
+    previous.quota.exceeded !== next.quota.exceeded ||
+    previous.quota.reason !== next.quota.reason ||
+    previous.quota.nextRecoverAt !== next.quota.nextRecoverAt ||
+    previous.lastError?.httpStatus !== next.lastError?.httpStatus ||
+    previous.lastError?.code !== next.lastError?.code ||
+    previous.lastError?.message !== next.lastError?.message
+  )
+    return true;
+
+  const prevKeys = Object.keys(previous.modelStates);
+  const nextKeys = Object.keys(next.modelStates);
+
+  // `projectModel` falls back to credential-level `availabilityBlock` only when `modelStates` is empty.
+  if (
+    (prevKeys.length === 0) !== (nextKeys.length === 0) &&
+    (previous.unavailable || previous.quota.exceeded || next.unavailable || next.quota.exceeded)
+  )
+    return true;
+
+  for (const key of new Set([...prevKeys, ...nextKeys])) {
+    if (!sameModelProjectionState(previous.modelStates[key], next.modelStates[key])) return true;
+  }
+
+  return false;
+};
 
 /**
  * `isStaleResultForCurrentAuth`'s exemptions: a TOS_VIOLATION or VALIDATION_REQUIRED result applies to the account, so
