@@ -31,18 +31,14 @@ export interface SecretsKeys {
   readonly previous?: string;
 }
 
-const refuse = (message: string): never => {
-  throw new SecretsKeyError(message);
-};
-
 const check = (name: string, secret: string | undefined, deployed: boolean): string => {
   if (typeof secret !== "string" || secret.length < MIN_SECRETS_KEY_LENGTH)
-    return refuse(
+    throw new SecretsKeyError(
       `${name} is not set or shorter than ${MIN_SECRETS_KEY_LENGTH} characters: the Worker needs its secrets key (alchemy.run.ts, docs/DEPLOY.md)`,
     );
 
   if (deployed && (secret === DEV_SECRETS_KEY || secret.length < MIN_DEPLOYED_SECRETS_KEY_LENGTH))
-    return refuse(
+    throw new SecretsKeyError(
       `${name} is refused because ACCESS_TEAM_DOMAIN/ACCESS_AUD are set: a deployed stage needs its own random key of at least ${MIN_DEPLOYED_SECRETS_KEY_LENGTH} characters (alchemy.run.ts, docs/DEPLOY.md)`,
     );
 

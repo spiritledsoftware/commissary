@@ -6,6 +6,7 @@ import type { MemberView, TeamView } from "@commissary/contract/members";
 import { Option, Schema } from "effect";
 import { flow } from "effect/Function";
 import { asSentence } from "./failure.ts";
+import { compareStrings } from "./order.ts";
 import { lenient } from "./usage.ts";
 
 /** Which grants the page lists: those of models or those of tools (#209). */
@@ -36,6 +37,16 @@ export const GRANTS_VIEWS: ReadonlyArray<{ readonly view: GrantsView; readonly l
   { view: "member", label: "By member" },
   { view: "team", label: "By team" },
   { view: "credential", label: "By credential" },
+];
+
+/** The subjects a grant can name, as the form offers them. */
+export const GRANT_SUBJECTS: ReadonlyArray<{
+  readonly kind: GrantSubject["kind"];
+  readonly label: string;
+}> = [
+  { kind: "member", label: "A member" },
+  { kind: "team", label: "A team" },
+  { kind: "everyone", label: "Everyone" },
 ];
 
 /** Provider keys of accounts and keys Commissary serves: suggestions for a provider scope. */
@@ -136,7 +147,8 @@ export const draftOf = (grant: Grant): GrantDraft => ({
   models: patternsText(grant.models),
 });
 
-const sameSubject = (a: GrantSubject, b: GrantSubject): boolean =>
+/** Whether two subjects name the same person, team or everyone. */
+export const sameSubject = (a: GrantSubject, b: GrantSubject): boolean =>
   a.kind === b.kind && (a.kind === "everyone" || (b.kind !== "everyone" && a.id === b.id));
 
 const sameScope = (a: GrantScope, b: GrantScope): boolean => {
@@ -210,8 +222,6 @@ export const grantProblem = (error: string | undefined, message: string): string
 // ---------------------------------------------------------------------------------------------------------------
 // Reading grants
 
-const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
 export interface Directory {
   readonly members: ReadonlyArray<MemberView>;
   readonly teams: ReadonlyArray<TeamView>;
@@ -249,8 +259,8 @@ export const sortGrants = (
   return grants.toSorted(
     (a, b) =>
       rank[a.subject.kind] - rank[b.subject.kind] ||
-      compare(subjectLabel(a.subject, directory), subjectLabel(b.subject, directory)) ||
-      compare(scopeLabel(a.scope), scopeLabel(b.scope)),
+      compareStrings(subjectLabel(a.subject, directory), subjectLabel(b.subject, directory)) ||
+      compareStrings(scopeLabel(a.scope), scopeLabel(b.scope)),
   );
 };
 
@@ -297,7 +307,7 @@ export const groupGrants = (
   switch (view) {
     case "member":
       return directory.members
-        .toSorted((a, b) => compare(a.email, b.email))
+        .toSorted((a, b) => compareStrings(a.email, b.email))
         .map((member) => ({
           key: member.id,
           label: member.email,
@@ -311,7 +321,7 @@ export const groupGrants = (
           grants: sorted.filter((grant) => grant.subject.kind === "everyone"),
         },
         ...directory.teams
-          .toSorted((a, b) => compare(a.name, b.name))
+          .toSorted((a, b) => compareStrings(a.name, b.name))
           .map((team) => ({
             key: team.id,
             label: team.name,
@@ -331,7 +341,7 @@ export const groupGrants = (
       }
 
       return [...scopes]
-        .toSorted(([a], [b]) => compare(a, b))
+        .toSorted(([a], [b]) => compareStrings(a, b))
         .map(([key, group]) => ({ key, ...group }));
     }
   }

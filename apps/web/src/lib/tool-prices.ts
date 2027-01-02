@@ -57,12 +57,6 @@ export const priceFieldsOf = (
   return toolkit.kind === "sandbox" ? [COMPUTER_HOUR_PRICE] : [];
 };
 
-/** A toolkit's current price in `field`, in micro-USD; `undefined`: free. */
-export const currentPrice = (
-  toolkit: ToolkitView,
-  field: PriceField["field"],
-): number | undefined => toolkit[field];
-
 /** Whether a kind of toolkit has a tool-level price at all (every toolkit but a private one's). */
 export const toolsTakePrices = (toolkit: Pick<ToolkitView, "private">): boolean => !toolkit.private;
 
@@ -152,5 +146,5 @@ export const priceChanged = (toolkit: ToolkitView, field: PriceField, text: stri
 
   return price === "invalid"
     ? true
-    : (price === "free" ? undefined : price) !== currentPrice(toolkit, field.field);
+    : (price === "free" ? undefined : price) !== toolkit[field.field];
 };

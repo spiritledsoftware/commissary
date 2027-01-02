@@ -6,10 +6,9 @@ import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { AUTH_ROUTES } from "@commissary/contract/sign-in";
 import { kit } from "../components/Kit.tsx";
 import { onAuthHost } from "../auth-origin.ts";
+import { decodeSignInStart } from "../lib/sign-in.ts";
 import { workEmailProblem, workSignInProblem } from "../lib/sso.ts";
 import styles from "./SignIn.module.css";
-
-const decodeStart = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }));
 
 const decodeRefusal = Schema.decodeUnknownOption(Schema.Struct({ error: Schema.String }));
 
@@ -57,7 +56,7 @@ export const WorkEmail = ({
       });
 
       const body = await response.json().catch(() => undefined);
-      const started = response.ok ? decodeStart(body) : Option.none();
+      const started = response.ok ? decodeSignInStart(body) : Option.none();
 
       if (Option.isSome(started)) {
         window.location.assign(started.value.url);

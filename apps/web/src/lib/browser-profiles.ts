@@ -4,7 +4,7 @@
 // and the orders that create a profile with its grants, change who may use it or delete it, run against injected writes. The
 // server decides who sees and may change a profile (a member's list holds only their private ones, an org admin's also
 // the shared ones, and the other members' private ones as existence only); these functions word, check and order what
-// it accepts. Pure apart from `createProfile`, `saveAccess` and `deleteProfile`, which run against injected writes; tested in
+// it accepts. Pure apart from `createProfile` and `saveAccess`, which run against injected writes; tested in
 // test/browser-profiles.test.ts.
 import { Effect } from "effect";
 import type {
@@ -97,6 +97,8 @@ export const subjectOfKey = (key: string): GrantSubject | undefined => {
   if (key === "everyone") return { kind: "everyone" };
 
   const at = key.indexOf(":");
+
+  if (at === -1) return undefined;
   const kind = key.slice(0, at);
   const id = key.slice(at + 1);
 
@@ -324,12 +326,6 @@ export const targetOfKey = (
 
   return row === undefined ? undefined : targetOf(row);
 };
-
-/** Deletes a profile (shared or private, one's own or another member's) at the revision its row was read at. */
-export const deleteProfile = <E, R>(
-  target: DeleteTarget,
-  io: Pick<ProfileIo<E, R>, "remove">,
-): Effect.Effect<unknown, E, R> => io.remove(target.id, target.revision);
 
 // ---------------------------------------------------------------------------------------------------------------
 // The lists

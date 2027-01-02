@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 
+	"github.com/router-for-me/CLIProxyAPI/v8/internal/registry"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
 )
 
@@ -165,9 +166,9 @@ func buildValidateCases() []validateGroup {
 }
 
 func specFromInfoByID(id string) *modelSpec {
-	info := lookupStatic(id)
+	info := registry.LookupStaticModelInfo(id)
 	if info == nil {
 		panic(fmt.Sprintf("model %q missing from the static catalog", id))
 	}
-	return info
+	return specFromInfo(info)
 }

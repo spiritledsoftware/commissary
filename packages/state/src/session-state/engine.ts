@@ -180,6 +180,13 @@ export class StateEngine {
     const current = this.#live(op.key, now);
     const currentGeneration = current?.generation ?? 0;
 
+    const conflict = (ifGeneration: number | undefined): StateResult | undefined =>
+      ifGeneration === undefined || ifGeneration === currentGeneration
+        ? undefined
+        : current === undefined
+          ? { status: "conflict", generation: 0 }
+          : { status: "conflict", generation: current.generation, value: current.value };
+
     switch (op.op) {
       case "get": {
         if (current === undefined) return { status: "ok", generation: 0 };
@@ -198,11 +205,9 @@ export class StateEngine {
 
         if (op.value.length > MAX_VALUE_CHARS) return { status: "rejected", reason: "too_large" };
 
-        if (op.ifGeneration !== undefined && op.ifGeneration !== currentGeneration) {
-          return current === undefined
-            ? { status: "conflict", generation: 0 }
-            : { status: "conflict", generation: current.generation, value: current.value };
-        }
+        const stale = conflict(op.ifGeneration);
+
+        if (stale !== undefined) return stale;
 
         const generation = this.#nextGeneration(now);
         this.#table.put(op.key, {
@@ -230,11 +235,9 @@ export class StateEngine {
       }
 
       case "delete": {
-        if (op.ifGeneration !== undefined && op.ifGeneration !== currentGeneration) {
-          return current === undefined
-            ? { status: "conflict", generation: 0 }
-            : { status: "conflict", generation: current.generation, value: current.value };
-        }
+        const stale = conflict(op.ifGeneration);
+
+        if (stale !== undefined) return stale;
 
         if (current !== undefined) this.#table.delete(op.key);
 

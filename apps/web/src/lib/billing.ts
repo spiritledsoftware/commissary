@@ -8,7 +8,7 @@ import type {
   BillingView,
 } from "@commissary/contract/billing";
 import { asSentence } from "./failure.ts";
-import { formatCount } from "./format.ts";
+import { formatCount, formatUsd } from "./format.ts";
 import type { QuotaLevel } from "./quota.ts";
 import { atLeast, BILLING_PAGE, type Caller, pagesFor } from "./role.ts";
 
@@ -49,14 +49,9 @@ const amount = (unit: BillingUnit, value: number): string =>
     ? formatCount(value)
     : `${hours.format(value)} ${value === 1 ? "hour" : "hours"}`;
 
-const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD" });
-
-/** Dollars as the bill reads: "$12.40". */
-export const formatDollars = (value: number): string => dollars.format(value);
-
 /** A rate as `GET /billing` states it: "$0.50 per 100,000", "$0.15 an hour". */
 const rateText = (unit: BillingUnit, rate: BillingRate): string => {
-  const price = formatDollars(rate.dollars);
+  const price = formatUsd(rate.dollars);
 
   if (rate.per === 1) return unit === "requests" ? `${price} each` : `${price} an hour`;
 
@@ -179,14 +174,14 @@ export const billReading = (view: BillingView): BillReading | undefined => {
   };
 
   const levelNote = level === "ok" ? undefined : levelNotes[level];
-  const bill = formatDollars(view.bill);
+  const bill = formatUsd(view.bill);
 
   if (cap === null) return { bill, cap: undefined, percent: undefined, level, levelNote };
 
   // A billing cap of $0 refuses any billed request: it is reached from the start.
   const percent = cap === 0 ? 100 : Math.min(100, (view.bill / cap) * 100);
 
-  return { bill, cap: formatDollars(cap), percent, level, levelNote };
+  return { bill, cap: formatUsd(cap), percent, level, levelNote };
 };
 
 type CapInput = { readonly kind: "cap"; readonly value: number } | { readonly kind: "invalid" };
@@ -250,7 +245,7 @@ const noticeLine = (view: BillingView, notice: BillingNotice, owner: boolean): N
       };
 
     case "billing_cap": {
-      const cap = formatDollars(view.billing_cap ?? 0);
+      const cap = formatUsd(view.billing_cap ?? 0);
 
       return {
         key: "billing_cap",

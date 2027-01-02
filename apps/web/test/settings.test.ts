@@ -8,7 +8,13 @@ import {
   SettingsValues,
   type SettingsView,
 } from "@commissary/contract/settings";
-import { type Edits, rebaseDraft, saveDraft } from "../src/lib/settings.ts";
+import {
+  durationReading,
+  type Edits,
+  type FieldSpec,
+  rebaseDraft,
+  saveDraft,
+} from "../src/lib/settings.ts";
 
 const DEFAULTS: SettingsValues = {
   routing: {
@@ -260,4 +266,22 @@ describe("saving", () => {
       expect(twice.calls).toHaveLength(2);
     }),
   );
+});
+
+describe("durationReading", () => {
+  const spec = (kind: FieldSpec["kind"]): FieldSpec => ({
+    path: "x",
+    section: "providers",
+    kind,
+    label: "Duration",
+  });
+
+  it("rejects negative durations instead of spelling them as zero", () => {
+    expect(durationReading(spec("bootstrap"), "-5s")).toBeUndefined();
+    expect(durationReading(spec("bootstrap"), "-0.1s")).toBeUndefined();
+    expect(durationReading(spec("duration"), "-5s")).toBeUndefined();
+    expect(durationReading(spec("bootstrap"), "5s")).toBe("= 5 seconds");
+    expect(durationReading(spec("bootstrap"), "0")).toBe("= no limit");
+    expect(durationReading(spec("bootstrap"), "")).toBe("= no limit");
+  });
 });

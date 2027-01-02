@@ -261,7 +261,7 @@ const ToolRow = ({
   );
 };
 
-/** When the list was built, how many tools it holds, and why the last build failed. */
+/** When the list was built and how many tools it holds. */
 const listText = (toolkit: ToolkitView, count: number): string => {
   const built = toolkit.tool_list.built_at;
 

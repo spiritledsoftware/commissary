@@ -128,7 +128,6 @@ type sanitizeCase struct {
 	Name   string          `json:"name"`
 	Mode   string          `json:"mode"`
 	Model  string          `json:"model"`
-	Input  any             `json:"input"`
 	Output json.RawMessage `json:"output"`
 	Report map[string]any  `json:"report"`
 }
@@ -142,14 +141,6 @@ type geminiCase struct {
 }
 
 type namedSignature struct{ name, sig string }
-
-func samples2names(samples []struct{ name, sig string }) []namedSignature {
-	out := make([]namedSignature, 0, len(samples))
-	for _, s := range samples {
-		out = append(out, namedSignature{name: s.name, sig: s.sig})
-	}
-	return out
-}
 
 func mustJSON(value any) json.RawMessage {
 	encoded, err := json.Marshal(value)
@@ -368,7 +359,7 @@ func main() {
 	metaNative := metaSignature(1024, nil)
 	gptRouted := gptFernet + routerSuffix(79)
 
-	samples := []struct{ name, sig string }{
+	samples := []namedSignature{
 		{"grok-like-150", grokLike},
 		{"grok-like-prefixed", "claude#" + grokLike},
 		{"grok-too-short", grokShort},
@@ -521,8 +512,8 @@ func main() {
 		modelProviders[m] = string(signature.SignatureProviderFromModelName(m))
 	}
 
-	sanitizeCases := buildSanitizeCases(samples2names(samples))
-	geminiCases := buildGeminiCases(samples2names(samples))
+	sanitizeCases := buildSanitizeCases(samples)
+	geminiCases := buildGeminiCases(samples)
 	encoded, err := json.MarshalIndent(map[string]any{
 		"samples":        results,
 		"modelProviders": modelProviders,

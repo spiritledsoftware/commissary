@@ -77,10 +77,8 @@ var syntheticTable = func() map[string]*modelSpec {
 	return out
 }()
 
-func syntheticByID() map[string]*modelSpec { return syntheticTable }
-
 func buildApplyCases() []applyCase {
-	synth := syntheticByID()
+	synth := syntheticTable
 	var cases []applyCase
 	for _, t := range applyTargets() {
 		primary := t.froms[0]
@@ -583,6 +581,6 @@ func providerSummaryCases() []applyCase {
 
 // synthRef reports whether info is one of the shared synthetic models (referenced by id instead of inlined).
 func synthRef(info *modelSpec) bool {
-	shared, ok := syntheticByID()[info.ID]
+	shared, ok := syntheticTable[info.ID]
 	return ok && shared == info
 }

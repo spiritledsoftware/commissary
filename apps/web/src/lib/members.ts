@@ -6,6 +6,7 @@ import type {
   TeamView,
   UpdateMembershipSettings,
 } from "@commissary/contract/members";
+import { isControl } from "./api-keys.ts";
 import { asSentence } from "./failure.ts";
 import { roleLabel } from "./role.ts";
 
@@ -75,13 +76,6 @@ export const emailProblem = (text: string): string | undefined => {
 
 /** A team name is 1 to 100 characters (code points, as the server counts), without control characters. */
 export const TEAM_NAME_MAX = 100;
-
-/** Whether a character is a control character (the server refuses those in names). */
-const isControl = (character: string): boolean => {
-  const code = character.codePointAt(0) ?? 0;
-
-  return code < 0x20 || code === 0x7f;
-};
 
 /** What is wrong with a typed team name, or `undefined`; `others` are the other teams' names (unique, any case). */
 export const teamNameProblem = (

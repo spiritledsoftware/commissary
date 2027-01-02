@@ -15,11 +15,10 @@ import type {
 import type { ProviderKeyFamily, ProviderKeysList } from "@commissary/contract/provider-keys";
 import { cooldownReason } from "./accounts.ts";
 import { FAMILY_ORDER, familyName, groupTitle, keyTail } from "./keys.ts";
+import { compareStrings } from "./order.ts";
 import { providerName } from "./providers.ts";
 
 const lower = (value: string): string => value.trim().toLowerCase();
-
-const compareIds = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 
 const plural = (count: number, one: string, many = `${one}s`): string =>
   `${count} ${count === 1 ? one : many}`;
@@ -138,7 +137,8 @@ const RANK: Readonly<Record<ModelStanding["tone"], number>> = {
  */
 export const sortModels = (models: ReadonlyArray<RoutedModel>): ReadonlyArray<RoutedModel> =>
   models.toSorted(
-    (a, b) => RANK[modelStanding(a).tone] - RANK[modelStanding(b).tone] || compareIds(a.id, b.id),
+    (a, b) =>
+      RANK[modelStanding(a).tone] - RANK[modelStanding(b).tone] || compareStrings(a.id, b.id),
   );
 
 /** Whether the model, its upstream names or the accounts and keys serving it mention the search (lower-cased). */
@@ -387,7 +387,7 @@ export const channelRules = (
     ...extra,
   ]);
 
-  return [...names].toSorted(compareIds).map((channel) => {
+  return [...names].toSorted(compareStrings).map((channel) => {
     const count = accounts.get(channel) ?? 0;
 
     return {
@@ -395,7 +395,7 @@ export const channelRules = (
       accounts: count,
       aliases: view.aliases[channel] ?? [],
       excluded: view.excluded[channel] ?? [],
-      upstreams: [...(upstreams.get(channel) ?? [])].toSorted(compareIds),
+      upstreams: [...(upstreams.get(channel) ?? [])].toSorted(compareStrings),
       inert: count === 0,
     };
   });

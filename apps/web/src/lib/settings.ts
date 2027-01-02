@@ -674,13 +674,27 @@ const isChange = (spec: FieldSpec, input: Input, values: SettingsValues): boolea
   return !parsed.ok || !sameValue(spec, parsed.value, valueAt(values, spec.path));
 };
 
-/** The fields whose input differs from the view (an invalid input counts as a change). */
-export const changedFields = (edits: Edits, values: SettingsValues): ReadonlyArray<FieldSpec> =>
-  FIELDS.filter((spec) => {
+/** A field whose draft input differs from the view, with its parsed value (an invalid input counts as a change). */
+interface DraftChange {
+  readonly spec: FieldSpec;
+  readonly parsed: Parsed;
+}
+
+const draftChanges = (edits: Edits, values: SettingsValues): ReadonlyArray<DraftChange> =>
+  FIELDS.flatMap((spec) => {
     const input = edits[spec.path];
 
-    return input !== undefined && isChange(spec, input, values);
+    if (input === undefined) return [];
+    const parsed = parseInput(spec, input);
+
+    return parsed.ok && sameValue(spec, parsed.value, valueAt(values, spec.path))
+      ? []
+      : [{ spec, parsed }];
   });
+
+/** The fields whose input differs from the view (an invalid input counts as a change). */
+export const changedFields = (edits: Edits, values: SettingsValues): ReadonlyArray<FieldSpec> =>
+  draftChanges(edits, values).map(({ spec }) => spec);
 
 /** What is wrong with the draft's changed inputs, by field path. */
 export const draftErrors = (
@@ -688,14 +702,9 @@ export const draftErrors = (
   values: SettingsValues,
 ): Readonly<Record<string, string>> =>
   Object.fromEntries(
-    changedFields(edits, values).flatMap((spec) => {
-      const input = edits[spec.path];
-
-      if (input === undefined) return [];
-      const parsed = parseInput(spec, input);
-
-      return parsed.ok ? [] : [[spec.path, parsed.error] as const];
-    }),
+    draftChanges(edits, values).flatMap(({ spec, parsed }) =>
+      parsed.ok ? [] : [[spec.path, parsed.error] as const],
+    ),
   );
 
 /** Whether a field's shown value is its default (an invalid input is not). */
@@ -756,12 +765,7 @@ const draftWrites = (
 ): ReadonlyArray<readonly [string, SettingValue]> | undefined => {
   const writes: Array<readonly [string, SettingValue]> = [];
 
-  for (const spec of changedFields(edits, view.values)) {
-    const input = edits[spec.path];
-
-    if (input === undefined) continue;
-    const parsed = parseInput(spec, input);
-
+  for (const { spec, parsed } of draftChanges(edits, view.values)) {
     if (!parsed.ok) return undefined;
     const fallback = valueAt(view.defaults, spec.path);
 
@@ -946,7 +950,11 @@ export const durationReading = (spec: FieldSpec, input: Input): string | undefin
 
   const ms = parseGoDuration(text);
 
-  if (ms === undefined || ((spec.kind === "duration" || spec.kind === "pause") && ms <= 0))
+  if (
+    ms === undefined ||
+    ms < 0 ||
+    ((spec.kind === "duration" || spec.kind === "pause") && ms === 0)
+  )
     return undefined;
 
   return ms === 0 ? "= no limit" : `= ${spellDuration(ms)}`;

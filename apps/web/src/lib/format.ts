@@ -35,6 +35,13 @@ const fineDollars = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 4,
 });
 
+/** US dollars as a bill reads them: "$12.40". */
+export const formatUsd = (value: number): string => dollars.format(value);
+
+/** A count with its unit: "1 model", "3 models". */
+export const plural = (count: number, one: string, many = `${one}s`): string =>
+  `${formatCount(count)} ${count === 1 ? one : many}`;
+
 /**
  * A cost kept in millionths of a US dollar: 1_234_567 → "$1.23", 4_200 → "$0.0042", 0 → "$0.00". Under a cent it keeps
  * four decimals, and a cost too small for that reads "<$0.0001", so a used model never prints as free.

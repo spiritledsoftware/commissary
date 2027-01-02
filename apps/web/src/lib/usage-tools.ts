@@ -131,35 +131,41 @@ export const recordFacts = (
 ): ReadonlyArray<readonly [string, string]> => {
   const approval = approvalText(record.approval);
 
-  return [
+  const facts: Array<readonly [string, string]> = [
     ["Request", record.request_id],
     ["Toolkit", toolkitName],
-    ...(record.tool_id === undefined ? [] : [["Tool", record.tool_id] as const]),
-    ...(record.outcome === undefined
-      ? isCall(record)
-        ? []
-        : [["Outcome", SESSION_OUTCOME] as const]
-      : [["Outcome", outcomeText(record.outcome)] as const]),
-    ...(approval === undefined || record.approval === "none"
-      ? []
-      : [["Approval", approval] as const]),
+  ];
+
+  if (record.tool_id !== undefined) facts.push(["Tool", record.tool_id]);
+
+  if (record.outcome === undefined) {
+    if (!isCall(record)) facts.push(["Outcome", SESSION_OUTCOME]);
+  } else facts.push(["Outcome", outcomeText(record.outcome)]);
+
+  if (approval !== undefined && record.approval !== "none") facts.push(["Approval", approval]);
+
+  facts.push(
     ["Credential", credentialText(record.credential)],
     ["Cost", record.cost_micros === undefined ? "Not recorded" : formatCost(record.cost_micros)],
-    ...(record.request_bytes === undefined
-      ? []
-      : [["Arguments size", formatBytes(record.request_bytes)] as const]),
-    ...(record.response_bytes === undefined
-      ? []
-      : [["Result size", formatBytes(record.response_bytes)] as const]),
-    ...(profile === undefined ? [] : [["Profile", profile] as const]),
-    ...(record.browser_ms === undefined || !browser
-      ? []
-      : [["Browser time", meteredDuration(record.browser_ms)] as const]),
-    ...(record.computer_ms === undefined
-      ? []
-      : [["Computer time", meteredDuration(record.computer_ms)] as const]),
-    ...(isCall(record) ? [["Latency", formatLatency(record.latency_ms)] as const] : []),
-  ];
+  );
+
+  if (record.request_bytes !== undefined)
+    facts.push(["Arguments size", formatBytes(record.request_bytes)]);
+
+  if (record.response_bytes !== undefined)
+    facts.push(["Result size", formatBytes(record.response_bytes)]);
+
+  if (profile !== undefined) facts.push(["Profile", profile]);
+
+  if (record.browser_ms !== undefined && browser)
+    facts.push(["Browser time", meteredDuration(record.browser_ms)]);
+
+  if (record.computer_ms !== undefined)
+    facts.push(["Computer time", meteredDuration(record.computer_ms)]);
+
+  if (isCall(record)) facts.push(["Latency", formatLatency(record.latency_ms)]);
+
+  return facts;
 };
 
 /** A figure of the totals: its label, its value and whether it is bad news. */

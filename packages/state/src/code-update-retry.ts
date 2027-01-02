@@ -106,6 +106,7 @@ const settle = async (
   replayed: (value: StubRemote | undefined) => void,
 ): Promise<StubRemote | undefined> => {
   try {
+    // The runtime's RPC answer is a thenable though StubRemote does not type it as one; await needs a Promise.
     return await Promise.resolve(step.value());
   } catch (cause) {
     if (!isCodeUpdateReset(cause)) throw cause;

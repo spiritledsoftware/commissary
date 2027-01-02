@@ -8,6 +8,7 @@ import { AUTH_ROUTES, SIGN_IN_OPTIONS_PATH, SignInOptions } from "@commissary/co
 import { kit, Problem } from "../components/Kit.tsx";
 import { onAuthHost } from "../auth-origin.ts";
 import {
+  decodeSignInStart,
   needsWorkEmail,
   providerLabel,
   safeNextPath,
@@ -127,8 +128,6 @@ type Options =
 
 const decodeOptions = Schema.decodeUnknownOption(SignInOptions);
 
-const decodeStart = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }));
-
 const useOptions = (): Options => {
   const [state, setState] = useState<Options>({ kind: "loading" });
 
@@ -184,7 +183,7 @@ export const SignInPage = () => {
         body: JSON.stringify({ provider, callbackURL: `${window.location.origin}${next}` }),
       });
 
-      const started = response.ok ? decodeStart(await response.json()) : undefined;
+      const started = response.ok ? decodeSignInStart(await response.json()) : undefined;
 
       if (started !== undefined && Option.isSome(started)) {
         window.location.assign(started.value.url);

@@ -106,7 +106,8 @@ export const revokedText = (key: ApiKeyView): string | undefined => {
 // ---------------------------------------------------------------------------------------------------------------
 // The new-key form
 
-const isControl = (character: string): boolean => {
+/** Whether a character is a control character (the server refuses those in names). */
+export const isControl = (character: string): boolean => {
   const code = character.codePointAt(0) ?? 0;
 
   return code < 0x20 || code === 0x7f;

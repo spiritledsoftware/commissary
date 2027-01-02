@@ -10,7 +10,8 @@ import type {
 } from "@commissary/contract/grants";
 import type { ToolkitView, ToolView } from "@commissary/contract/tools";
 import { asSentence } from "./failure.ts";
-import { type Directory, subjectLabel } from "./grants.ts";
+import { type Directory, sameSubject, subjectLabel } from "./grants.ts";
+import { compareStrings } from "./order.ts";
 import { upstreamNameOf } from "./tool-id.ts";
 
 export type ToolGrantsView = "member" | "team" | "toolkit";
@@ -92,9 +93,6 @@ export const toolGrantBody = (draft: ToolGrantDraft): ToolGrantBody => ({
   toolkit: draft.toolkit,
   tools: selectionOf(draft),
 });
-
-const sameSubject = (a: GrantSubject, b: GrantSubject): boolean =>
-  a.kind === b.kind && (a.kind === "everyone" || (b.kind !== "everyone" && a.id === b.id));
 
 /** Whether two selections are the one the server stores once: the same kind and, for named tools, the same set. */
 export const sameSelection = (a: ToolSelection, b: ToolSelection): boolean => {
@@ -273,8 +271,6 @@ export interface ToolGrantGroup {
   readonly grants: ReadonlyArray<ToolGrant>;
 }
 
-const compare = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
-
 const SUBJECT_RANK = { everyone: 0, team: 1, member: 2 } as const;
 
 const SELECTION_RANK = { all: 0, read: 1, named: 2 } as const;
@@ -288,8 +284,8 @@ export const sortToolGrants = (
   grants.toSorted(
     (a, b) =>
       SUBJECT_RANK[a.subject.kind] - SUBJECT_RANK[b.subject.kind] ||
-      compare(subjectLabel(a.subject, directory), subjectLabel(b.subject, directory)) ||
-      compare(toolkitName(a.toolkit, toolkits), toolkitName(b.toolkit, toolkits)) ||
+      compareStrings(subjectLabel(a.subject, directory), subjectLabel(b.subject, directory)) ||
+      compareStrings(toolkitName(a.toolkit, toolkits), toolkitName(b.toolkit, toolkits)) ||
       SELECTION_RANK[a.tools.kind] - SELECTION_RANK[b.tools.kind],
   );
 
@@ -319,7 +315,7 @@ export const groupToolGrants = (
   switch (view) {
     case "member":
       return directory.members
-        .toSorted((a, b) => compare(a.email, b.email))
+        .toSorted((a, b) => compareStrings(a.email, b.email))
         .map((member) => ({
           key: member.id,
           label: member.email,
@@ -333,7 +329,7 @@ export const groupToolGrants = (
           grants: sorted.filter((grant) => grant.subject.kind === "everyone"),
         },
         ...directory.teams
-          .toSorted((a, b) => compare(a.name, b.name))
+          .toSorted((a, b) => compareStrings(a.name, b.name))
           .map((team) => ({
             key: team.id,
             label: team.name,
@@ -345,12 +341,16 @@ export const groupToolGrants = (
     case "toolkit": {
       const byToolkit = new Map<string, ToolGrant[]>();
 
-      for (const grant of sorted)
-        byToolkit.set(grant.toolkit, [...(byToolkit.get(grant.toolkit) ?? []), grant]);
+      for (const grant of sorted) {
+        const held = byToolkit.get(grant.toolkit);
+
+        if (held === undefined) byToolkit.set(grant.toolkit, [grant]);
+        else held.push(grant);
+      }
 
       return [...byToolkit]
         .map(([id, own]) => ({ key: id, label: toolkitName(id, toolkits), grants: own }))
-        .toSorted((a, b) => compare(a.label, b.label));
+        .toSorted((a, b) => compareStrings(a.label, b.label));
     }
   }
 };

@@ -118,7 +118,7 @@ const FormField = ({
           {...common}
           className={kit["input"]}
           type={secret ? "password" : "text"}
-          {...(inputMode === undefined ? {} : { inputMode })}
+          inputMode={inputMode}
           onChange={(event) => onChange(event.target.value)}
         />
       )}

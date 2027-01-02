@@ -3,6 +3,7 @@
 // tokens go, and what a refused sign-in tells the member. Every string of the client is shown as text, never as
 // markup. Pure: no DOM, tested in test/consent.test.ts.
 import type { McpSignInClient } from "@commissary/contract/mcp-sign-ins";
+import { isControl } from "./api-keys.ts";
 import { asSentence } from "./failure.ts";
 import { orgPanelPath } from "./org.ts";
 
@@ -20,9 +21,7 @@ export const isAuthorizeRequest = (search: string): boolean =>
 /** The client's name as the page shows it: trimmed, without control characters, cut when long. */
 export const clientName = (client: Pick<McpSignInClient, "client_name">): string => {
   const name = Array.from(client.client_name)
-    .map((character) =>
-      (character.codePointAt(0) ?? 0) < 0x20 || character === "\u007f" ? " " : character,
-    )
+    .map((character) => (isControl(character) ? " " : character))
     .join("")
     .trim();
 
@@ -56,8 +55,6 @@ export const consentProblem = (
   detail?: string,
 ): string => {
   switch (error) {
-    case "sign_in_refused":
-      return detail === undefined ? message : asSentence(detail);
     case "member_required":
       return "An app signs in as a member of the org, and you are not one here. Choose an org you are a member of.";
     case "too_many_keys":

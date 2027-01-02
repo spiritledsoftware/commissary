@@ -113,10 +113,6 @@ type configJSON struct {
 	Level  string `json:"level"`
 }
 
-func toConfigJSON(c thinking.ThinkingConfig) configJSON {
-	return configJSON{Mode: c.Mode.String(), Budget: c.Budget, Level: string(c.Level)}
-}
-
 // encodeConfig / decodeConfig use the compact "mode[:value]" form.
 func encodeConfig(c thinking.ThinkingConfig) string {
 	switch c.Mode {

@@ -328,19 +328,18 @@ export class PlatformStore {
     if (this.orgBySlug(input.slug) !== undefined)
       return { ok: false, error: "slug_taken", message: `the slug “${input.slug}” is in use` };
 
-    const creator =
-      input.createdBy === undefined ? undefined : normalizeEmail(input.createdBy.email);
+    let creator: string | undefined;
 
-    if (
-      input.createdBy !== undefined &&
-      creator !== undefined &&
-      this.#ownedOrgs(creator) >= this.#orgLimit(creator, input.createdBy.defaultLimit)
-    )
-      return {
-        ok: false,
-        error: "org_limit_reached",
-        message: "you own as many orgs as you may; ask a platform admin to raise your limit",
-      };
+    if (input.createdBy !== undefined) {
+      creator = normalizeEmail(input.createdBy.email);
+
+      if (this.#ownedOrgs(creator) >= this.#orgLimit(creator, input.createdBy.defaultLimit))
+        return {
+          ok: false,
+          error: "org_limit_reached",
+          message: "you own as many orgs as you may; ask a platform admin to raise your limit",
+        };
+    }
 
     // Never derived from the slug: a renamed org's old slug may be taken again, and its id must stay unique.
     const id = input.id ?? newOrgId();
