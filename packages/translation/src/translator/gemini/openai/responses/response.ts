@@ -250,8 +250,7 @@ const newState = (
 const runeLength = (text: string): number => {
   let count = 0;
 
-  for (const _ of text) {
-    void _;
+  for (let i = 0; i < text.length; i += (text.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
     count++;
   }
 
