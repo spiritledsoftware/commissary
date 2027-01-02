@@ -1694,10 +1694,9 @@ Deviations from Go (all deliberate, documented in code headers):
   credential pin of a continuation (a continuation stays on its credential only through session affinity); Go's
   per-turn beta gating exemption for caller-declared Threads; and holding a stream's terminal events until
   `message_stop` before the profile is saved (the next turn can arrive before the save and send its own betas).
-- **Post-payload reconcilers** (`reconcile.ts`: Fable 5.1 / Opus 5.5 fallbacks, `thinking.display`, `# Reporting outcomes`
-  block, system-turn placement) are ported and tested against the Go cases but, exactly like in Go, not called by the
-  executors: payload rules are the final mutation, nothing may rewrite the body after them. `experimental-cch-signing` is
-  accepted and ignored (Go keeps it for compatibility; signing is automatic).
+- Payload rules are the final mutation, nothing may rewrite the body after them: Go's post-payload reconcilers (Fable 5.1
+  / Opus 5.5 fallbacks, `thinking.display`, `# Reporting outcomes` block, system-turn placement) are not ported.
+  `experimental-cch-signing` is accepted and ignored (Go keeps it for compatibility; signing is automatic).
 - Kimi attribution stripping is in the pipeline (`stripAttributionSystem`); the continuity and thinking-replay stores live in the `SessionState` DO (see below): `begin` = one read (which
   slides the 1 h TTL) plus one write only when the prompt id changed, `commit` = one compare-and-swap write using
   the generation carried in `ContinuityState` (`planContinuity` computes the arguments, the store is awaited before the

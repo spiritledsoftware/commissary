@@ -6,8 +6,7 @@
  * checkSystemInstructionsWithSigningModeAt, relocateClaudeSystemPromptForCountTokens,
  * insertClaudeMidConversationSystemBlocks, prependClaudeSystemReminderBlocksToFirstUserMessage,
  * injectClaudeCodeCurrentDateInternal, injectClaudeCodeContextManagement, applyCloakingInternal),
- * helps/cloak_utils.go. The Fable/Opus-5.5 and system-placement reconcilers live in
- * `reconcile.ts`.
+ * helps/cloak_utils.go.
  */
 import { createHash, randomBytes } from "node:crypto";
 import type { Config } from "../../config/schema.ts";

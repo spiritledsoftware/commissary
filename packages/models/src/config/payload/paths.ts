@@ -6,36 +6,51 @@
  */
 import { get, isJsonArray, type Json } from "@commissary/json";
 
+/** Tracks quotes and backslash escapes while scanning a payload path or query. */
+const quotedScanner = (): ((ch: string) => boolean) => {
+  let quote = "";
+  let escaped = false;
+
+  return (ch: string): boolean => {
+    if (escaped) {
+      escaped = false;
+
+      return true;
+    }
+
+    if (ch === "\\") {
+      escaped = true;
+
+      return true;
+    }
+
+    if (quote !== "") {
+      if (ch === quote) quote = "";
+
+      return true;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+
+      return true;
+    }
+
+    return false;
+  };
+};
+
 /** Splits on `.` outside parentheses and quotes. */
 export const splitPayloadRulePath = (path: string): string[] => {
   const parts: string[] = [];
   let start = 0;
   let depth = 0;
-  let quote = "";
-  let escaped = false;
+  const consumed = quotedScanner();
 
   for (let i = 0; i < path.length; i++) {
     const ch = path.charAt(i);
 
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-
-    if (quote !== "") {
-      if (ch === quote) quote = "";
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
+    if (consumed(ch)) continue;
 
     if (ch === "(") {
       depth++;
@@ -59,32 +74,13 @@ export const splitPayloadRulePath = (path: string): string[] => {
 };
 
 const findPayloadQueryClose = (part: string): number => {
-  let quote = "";
-  let escaped = false;
   let depth = 1;
+  const consumed = quotedScanner();
 
   for (let i = 2; i < part.length; i++) {
     const ch = part.charAt(i);
 
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-
-    if (quote !== "") {
-      if (ch === quote) quote = "";
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
+    if (consumed(ch)) continue;
 
     if (ch === "(") {
       depth++;
@@ -129,31 +125,12 @@ const appendPayloadPathPart = (path: string, part: string): string => {
 const splitPayloadLogical = (query: string, operator: string): string[] => {
   const parts: string[] = [];
   let start = 0;
-  let quote = "";
-  let escaped = false;
+  const consumed = quotedScanner();
 
   for (let i = 0; i < query.length; i++) {
     const ch = query.charAt(i);
 
-    if (escaped) {
-      escaped = false;
-      continue;
-    }
-
-    if (ch === "\\") {
-      escaped = true;
-      continue;
-    }
-
-    if (quote !== "") {
-      if (ch === quote) quote = "";
-      continue;
-    }
-
-    if (ch === '"' || ch === "'") {
-      quote = ch;
-      continue;
-    }
+    if (consumed(ch)) continue;
 
     if (query.startsWith(operator, i)) {
       parts.push(query.slice(start, i).trim());

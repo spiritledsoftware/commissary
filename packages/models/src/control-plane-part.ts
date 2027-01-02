@@ -961,11 +961,6 @@ export class ModelsPart implements ControlPlanePart {
     return this.#refresh.refreshNow(credentialId, options);
   }
 
-  /** Manual refresh (management): ignores the terminal-unauthorized gating. */
-  forceRefresh(credentialId: string): Promise<RefreshResult> {
-    return this.#refresh.refreshNow(credentialId, { force: true });
-  }
-
   /**
    * Returns the credential ready to use: a cached/minted Vertex service-account token, a minted Meta key, or a
    * refreshed OAuth token when the stored one is missing/expired (Antigravity: within 5 min). Executors call it when

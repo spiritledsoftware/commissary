@@ -461,6 +461,76 @@ export const makeAntigravityExecutor = (
           texts.map((text) => scopedSignatureText(attempt.signatureScope, text)),
         );
 
+  /**
+   * The shared front half of request preparation: validates signatures on a clone of the source, prefetches cached
+   * Claude signatures, translates, applies thinking and sensitive-word sanitisation.
+   */
+  const translateForUpstream = Effect.fnUntraced(function* (
+    attempt: Attempt,
+    thinking: Thinking["Service"],
+    selection: AntigravityModelSelection,
+    streamFlag: boolean,
+  ) {
+    const { context, request, options } = attempt;
+    const model = selection.id;
+    const from = options.sourceFormat;
+
+    // Claude-format clients carry thinking blocks whose signatures are validated against the upstream's rules.
+    const original = validateRequestSignatures(
+      model,
+      from,
+      structuredClone(options.originalRequest ?? request.payload),
+    );
+
+    const texts =
+      from === Formats.Claude
+        ? translating(attempt, () => thinkingTextsNeedingCachedSignatures(model, original))
+        : [];
+
+    const { kv } = attempt;
+
+    if (texts.length > 0 && kv !== undefined) {
+      yield* Effect.promise(() => prefetchScopedSignatures(attempt, kv, model, texts));
+    }
+
+    const translated = translating(
+      attempt,
+      () =>
+        translateRequestForExecutor(
+          registry,
+          from,
+          to,
+          {
+            format: from,
+            model,
+            stream: streamFlag,
+            body: structuredClone(original),
+            ...(request.modelInfo === undefined ? {} : { modelInfo: request.modelInfo }),
+          },
+          thinking.summary,
+          { headers: options.headers, config: context.config },
+        ),
+      selection,
+    );
+
+    if (translated.error !== undefined) return yield* requestError(translated);
+    // Baseline of the payload rules: the translation before thinking and shaping.
+    const originalTranslatedBody = structuredClone(translated.body);
+
+    let body = yield* applyThinking(
+      thinking,
+      attempt,
+      selection,
+      translated.body,
+      original,
+      translated.configurationUpdatesChanged === true,
+    );
+
+    body = applyAntigravitySensitiveWords(body, context.config);
+
+    return { originalTranslatedBody, body };
+  });
+
   const persistSignatures = (attempt: Attempt): Effect.Effect<void> => {
     const store = attempt.kv === undefined ? undefined : makeKvSignatureStore(attempt.kv);
 
@@ -587,59 +657,15 @@ export const makeAntigravityExecutor = (
     const from = options.sourceFormat;
     const stream = mode === "stream";
     const upstreamStream = mode !== "generate";
-    // Claude-format clients carry thinking blocks whose signatures are validated against the upstream's rules.
-    const source = structuredClone(options.originalRequest ?? request.payload);
-    const original = validateRequestSignatures(model, from, source);
 
-    const texts =
-      from === Formats.Claude
-        ? translating(attempt, () => thinkingTextsNeedingCachedSignatures(model, original))
-        : [];
-
-    const { kv } = attempt;
-
-    if (texts.length > 0 && kv !== undefined) {
-      yield* Effect.promise(() => prefetchScopedSignatures(attempt, kv, model, texts));
-    }
-
-    const translateWith = (body: Json, streamFlag: boolean) =>
-      translating(
-        attempt,
-        () =>
-          translateRequestForExecutor(
-            registry,
-            from,
-            to,
-            {
-              format: from,
-              model,
-              stream: streamFlag,
-              body: structuredClone(body),
-              ...(request.modelInfo === undefined ? {} : { modelInfo: request.modelInfo }),
-            },
-            thinking.summary,
-            { headers: options.headers, config: context.config },
-          ),
-        selection,
-      );
-
-    const translated = translateWith(original, upstreamStream);
-
-    if (translated.error !== undefined) return yield* requestError(translated);
-    // Baseline of the payload rules: the translation before thinking and shaping.
-    const originalTranslatedBody = structuredClone(translated.body);
-
-    let body = yield* applyThinking(
-      thinking,
+    const { originalTranslatedBody, body: translatedBody } = yield* translateForUpstream(
       attempt,
+      thinking,
       selection,
-      translated.body,
-      original,
-      translated.configurationUpdatesChanged === true,
+      upstreamStream,
     );
 
-    body = applyAntigravitySensitiveWords(body, context.config);
-    body = sanitizeGeminiRequestSignatures(model, body);
+    let body = sanitizeGeminiRequestSignatures(model, translatedBody);
 
     if (stream) del(body, "request.stream");
     const effort = get(body, "request.generationConfig.thinkingConfig.thinkingLevel");
@@ -1302,56 +1328,10 @@ export const makeAntigravityExecutor = (
     yield* checkShortCooldown(attempt, model, true);
     const agent = yield* userAgent(attempt);
 
-    const original = validateRequestSignatures(
-      model,
-      from,
-      structuredClone(options.originalRequest ?? request.payload),
-    );
+    const { originalTranslatedBody: originalTranslated, body: translatedBody } =
+      yield* translateForUpstream(attempt, thinking, selection, false);
 
-    const texts =
-      from === Formats.Claude
-        ? translating(attempt, () => thinkingTextsNeedingCachedSignatures(model, original))
-        : [];
-
-    const { kv } = attempt;
-
-    if (texts.length > 0 && kv !== undefined) {
-      yield* Effect.promise(() => prefetchScopedSignatures(attempt, kv, model, texts));
-    }
-
-    const translated = translating(
-      attempt,
-      () =>
-        translateRequestForExecutor(
-          registry,
-          from,
-          to,
-          {
-            format: from,
-            model,
-            stream: false,
-            body: structuredClone(original),
-            ...(request.modelInfo === undefined ? {} : { modelInfo: request.modelInfo }),
-          },
-          thinking.summary,
-          { headers: options.headers, config: context.config },
-        ),
-      selection,
-    );
-
-    if (translated.error !== undefined) return yield* requestError(translated);
-    const originalTranslated = structuredClone(translated.body);
-
-    let body = yield* applyThinking(
-      thinking,
-      attempt,
-      selection,
-      translated.body,
-      original,
-      translated.configurationUpdatesChanged === true,
-    );
-
-    body = applyAntigravitySensitiveWords(body, context.config);
+    let body = translatedBody;
     // The schema is counted as the prompt it is sent as (CLIProxyAPI 1d45a5f3), in the native wire format (38067a29).
     prepareClaudeStructuredOutput(model, body);
     normalizeAntigravityRequest(body);

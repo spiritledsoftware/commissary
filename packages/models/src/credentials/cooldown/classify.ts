@@ -555,7 +555,6 @@ export const isConnectionLifecycleMessage = (message: string): boolean => {
       "context canceled",
       "context deadline exceeded",
       "eof",
-      "unexpected eof",
       "aborted",
       "the operation was aborted",
     ].includes(text)

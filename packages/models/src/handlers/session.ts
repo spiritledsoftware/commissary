@@ -344,7 +344,9 @@ export const extractSessionInfo = (
     return "";
   };
 
-  const parentCandidate = field(PARENT_PATHS) || claudeMetadataIdentities(body).parentSessionId;
+  let claudeIdentities: ClaudeIdentities | undefined;
+  const claudeIds = (): ClaudeIdentities => (claudeIdentities ??= claudeMetadataIdentities(body));
+  const parentCandidate = field(PARENT_PATHS) || claudeIds().parentSessionId;
   const agentFromBody = (): string => field(["metadata.agent_id", "metadata.subagent_id"]);
 
   const parentAgentFromBody = (): string =>
@@ -356,8 +358,7 @@ export const extractSessionInfo = (
   if (claudeSid !== "") {
     const info = base("claude");
 
-    const agentId =
-      header("X-Claude-Code-Agent-Id") || agentFromBody() || claudeMetadataIdentities(body).agentId;
+    const agentId = header("X-Claude-Code-Agent-Id") || agentFromBody() || claudeIds().agentId;
 
     const parentAgentId = header("X-Claude-Code-Parent-Agent-Id") || parentAgentFromBody();
 
@@ -386,7 +387,7 @@ export const extractSessionInfo = (
   }
 
   // 2. Claude Code metadata.user_id outranks the generic headers.
-  const claude = claudeMetadataIdentities(body);
+  const claude = claudeIds();
 
   if (claude.sessionId !== "") {
     const info = base("claude");

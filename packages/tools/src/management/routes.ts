@@ -611,6 +611,50 @@ const override = Effect.gen(function* () {
 
 // --- tool grants -------------------------------------------------------------------------------------------------------
 
+/** The create, replace and remove handlers of a grant kind (`value` `null` deletes it). */
+const grantHandlers = <S extends Schema.Decoder<unknown>, Saved, R>(
+  schema: S,
+  write: (
+    change: {
+      readonly id: string | undefined;
+      readonly revision: number;
+      readonly value: S["Type"] | null;
+    },
+    principalId: string,
+  ) => Effect.Effect<ToolsResult<Saved>, Reply, R>,
+) => {
+  const writeOne = Effect.fnUntraced(function* (
+    id: string | undefined,
+    revision: number,
+    value: S["Type"] | null,
+  ) {
+    const { principalId } = yield* AccessPrincipal;
+    const result = yield* write({ id, revision, value }, principalId);
+
+    return jsonReply(200, { status: "ok", ...(yield* orRefuse(result)) });
+  });
+
+  const create = Effect.gen(function* () {
+    return yield* writeOne(undefined, 0, yield* decode(schema));
+  });
+
+  const replace = Effect.gen(function* () {
+    const id = yield* idParam;
+    const revision = yield* ifMatch;
+
+    return yield* writeOne(id, revision, yield* decode(schema));
+  });
+
+  const removeOne = Effect.gen(function* () {
+    const id = yield* idParam;
+    const revision = yield* ifMatch;
+
+    return yield* writeOne(id, revision, null);
+  });
+
+  return { create, replace, remove: removeOne };
+};
+
 const listGrants = Effect.gen(function* () {
   return jsonReply(
     200,
@@ -618,38 +662,13 @@ const listGrants = Effect.gen(function* () {
   );
 });
 
-/** Writes one tool grant (`value` `null` deletes it) and answers its id and new revision. */
-const writeGrant = Effect.fnUntraced(function* (
-  id: string | undefined,
-  revision: number,
-  value: ToolGrantBody | null,
-) {
-  const { principalId } = yield* AccessPrincipal;
-
-  const result = yield* toolsControlPlane("writeGrant", (stub) =>
-    stub.tools().writeGrant({ id, revision, value }, principalId),
-  );
-
-  return jsonReply(200, { status: "ok", ...(yield* orRefuse(result)) });
-});
-
-const createGrant = Effect.gen(function* () {
-  return yield* writeGrant(undefined, 0, yield* decode(ToolGrantBody));
-});
-
-const replaceGrant = Effect.gen(function* () {
-  const id = yield* idParam;
-  const revision = yield* ifMatch;
-
-  return yield* writeGrant(id, revision, yield* decode(ToolGrantBody));
-});
-
-const removeGrant = Effect.gen(function* () {
-  const id = yield* idParam;
-  const revision = yield* ifMatch;
-
-  return yield* writeGrant(id, revision, null);
-});
+const {
+  create: createGrant,
+  replace: replaceGrant,
+  remove: removeGrant,
+} = grantHandlers(ToolGrantBody, (change, principalId) =>
+  toolsControlPlane("writeGrant", (stub) => stub.tools().writeGrant(change, principalId)),
+);
 
 /** `GET /tools`: what the caller may use on the MCP endpoint, by toolkit (#200). */
 const usable = Effect.gen(function* () {
@@ -717,38 +736,15 @@ const listProfileGrants = Effect.gen(function* () {
   );
 });
 
-/** Writes one profile grant (`value` `null` deletes it) and answers its id and new revision. */
-const writeProfileGrant = Effect.fnUntraced(function* (
-  id: string | undefined,
-  revision: number,
-  value: BrowserProfileGrantBody | null,
-) {
-  const { principalId } = yield* AccessPrincipal;
-
-  const result = yield* toolsControlPlane("writeProfileGrant", (stub) =>
-    stub.tools().writeProfileGrant({ id, revision, value }, principalId),
-  );
-
-  return jsonReply(200, { status: "ok", ...(yield* orRefuse(result)) });
-});
-
-const createProfileGrant = Effect.gen(function* () {
-  return yield* writeProfileGrant(undefined, 0, yield* decode(BrowserProfileGrantBody));
-});
-
-const replaceProfileGrant = Effect.gen(function* () {
-  const id = yield* idParam;
-  const revision = yield* ifMatch;
-
-  return yield* writeProfileGrant(id, revision, yield* decode(BrowserProfileGrantBody));
-});
-
-const removeProfileGrant = Effect.gen(function* () {
-  const id = yield* idParam;
-  const revision = yield* ifMatch;
-
-  return yield* writeProfileGrant(id, revision, null);
-});
+const {
+  create: createProfileGrant,
+  replace: replaceProfileGrant,
+  remove: removeProfileGrant,
+} = grantHandlers(BrowserProfileGrantBody, (change, principalId) =>
+  toolsControlPlane("writeProfileGrant", (stub) =>
+    stub.tools().writeProfileGrant(change, principalId),
+  ),
+);
 
 // --- pending approvals ------------------------------------------------------------------------------------------------
 

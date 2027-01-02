@@ -151,12 +151,10 @@ export const responsesStreamErrorText = (text: string, status: number): string =
     if (isJsonObject(errorNode)) {
       const sequenceNumber = root["sequence_number"];
 
-      const out = {
+      return JSON.stringify({
         error: sanitizeNode(errorNode),
-        ...(sequenceNumber === undefined ? {} : { sequence_number: sequenceNumber }),
-      };
-
-      return JSON.stringify(out);
+        sequence_number: sequenceNumber,
+      });
     }
   }
 

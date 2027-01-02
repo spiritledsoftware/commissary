@@ -675,57 +675,17 @@ const inputHasValidReasoning = (inputItems: readonly Json[]): boolean =>
     return typeof encrypted === "string" && isReplayableReasoningSignature(encrypted);
   });
 
-/** `filterCodexReasoningReplayItemsForInput` (unmarked legacy turns). */
-const filterItemsForInput = (inputItems: readonly Json[], items: readonly Json[]): Json[] => {
-  const hasInputReasoning = inputHasValidReasoning(inputItems);
-  const existingCalls = new Set<string>();
-  const existingOutputs = new Set<string>();
-
-  for (const item of inputItems) {
-    const type = asString(get(item, "type")).trim();
-
-    if (type === "function_call_output" || type === "custom_tool_call_output") {
-      for (const id of comparableCallIds(asString(get(item, "call_id")))) existingOutputs.add(id);
-    }
-
-    for (const key of toolCallKeys(item)) existingCalls.add(key);
-  }
-
-  const filtered: Json[] = [];
-
-  for (const item of items) {
-    switch (asString(get(item, "type")).trim()) {
-      case "reasoning":
-        if (hasInputReasoning) continue;
-        break;
-      case "function_call":
-      case "custom_tool_call": {
-        const keys = toolCallKeys(item);
-
-        if (keys.length === 0 || keys.some((key) => existingCalls.has(key))) continue;
-
-        // Only inject when the request carries the matching output.
-        if (
-          !comparableCallIds(asString(get(item, "call_id"))).some((id) => existingOutputs.has(id))
-        )
-          continue;
-
-        for (const key of keys) existingCalls.add(key);
-        break;
-      }
-
-      default:
-        continue;
-    }
-
-    filtered.push(item);
-  }
-
-  return filtered;
-};
-
-/** `filterCodexReasoningReplayTurnItems` (marked turns). */
-const filterTurnItems = (inputItems: readonly Json[], items: readonly Json[]): Json[] => {
+/**
+ * `filterCodexReasoningReplayItemsForInput` (unmarked turns) and `filterCodexReasoningReplayTurnItems` (marked turns):
+ * unmarked turns drop every reasoning item when the request carries valid reasoning; marked turns drop only reasoning
+ * signatures already present.
+ */
+const filterReplayItems = (
+  inputItems: readonly Json[],
+  items: readonly Json[],
+  marked: boolean,
+): Json[] => {
+  const hasInputReasoning = !marked && inputHasValidReasoning(inputItems);
   const existingReasoning = new Set<string>();
   const existingCalls = new Set<string>();
   const existingOutputs = new Set<string>();
@@ -733,7 +693,7 @@ const filterTurnItems = (inputItems: readonly Json[], items: readonly Json[]): J
   for (const item of inputItems) {
     const type = asString(get(item, "type")).trim();
 
-    if (type === "reasoning") {
+    if (marked && type === "reasoning") {
       const encrypted = canonicalReasoningSignatureKey(asString(get(item, "encrypted_content")));
 
       if (encrypted !== "") existingReasoning.add(encrypted);
@@ -750,9 +710,11 @@ const filterTurnItems = (inputItems: readonly Json[], items: readonly Json[]): J
     switch (asString(get(item, "type")).trim()) {
       case "reasoning":
         if (
-          existingReasoning.has(
-            canonicalReasoningSignatureKey(asString(get(item, "encrypted_content"))),
-          )
+          marked
+            ? existingReasoning.has(
+                canonicalReasoningSignatureKey(asString(get(item, "encrypted_content"))),
+              )
+            : hasInputReasoning
         )
           continue;
         break;
@@ -762,6 +724,7 @@ const filterTurnItems = (inputItems: readonly Json[], items: readonly Json[]): J
 
         if (keys.length === 0 || keys.some((key) => existingCalls.has(key))) continue;
 
+        // Only inject when the request carries the matching output.
         if (
           !comparableCallIds(asString(get(item, "call_id"))).some((id) => existingOutputs.has(id))
         )
@@ -866,7 +829,7 @@ export const insertReplayTurns = (body: Json, replayItems: ReadonlyArray<Json>):
     if (turn === undefined || turn.items.length === 0) continue;
 
     if (!turn.marked) {
-      let items = filterItemsForInput(inputItems, turn.items);
+      let items = filterReplayItems(inputItems, turn.items, false);
 
       if (items.length === 0) continue;
       const index = insertIndexFor(inputItems, items);
@@ -882,7 +845,7 @@ export const insertReplayTurns = (body: Json, replayItems: ReadonlyArray<Json>):
     used.add(anchor);
 
     if (turn.requestFingerprint === "") fallbackAnchorEnd = anchor - 1;
-    let items = filterTurnItems(inputItems, turn.items);
+    let items = filterReplayItems(inputItems, turn.items, true);
 
     if (items.length === 0) continue;
     items = alignToolCallIds(inputItems, items);

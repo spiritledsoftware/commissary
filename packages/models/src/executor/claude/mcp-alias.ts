@@ -151,11 +151,6 @@ export const remapToolNames = (body: JsonObject, secret: string): Map<string, st
 
   if (isArr(tools)) {
     for (const tool of tools) {
-      if (isServerToolType(str(get(tool, "type"))) && str(get(tool, "name")) !== "")
-        reserved.add(str(get(tool, "name")));
-    }
-
-    for (const tool of tools) {
       const name = str(get(tool, "name"));
 
       if (name !== "") reserved.add(name);

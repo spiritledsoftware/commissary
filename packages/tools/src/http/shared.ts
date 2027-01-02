@@ -2,8 +2,11 @@
  * What the Tools area's HTTP paths share: the MCP client and endpoint, OpenAPI documents and the calls of their tools
  * (`call.ts`).
  */
-import { Schema } from "effect";
+import { type Duration, Schema } from "effect";
 import type { HttpMethod } from "effect/http/HttpMethod";
+
+/** How long one call of an upstream tool (every request of it) may take: as long as Claude's clients wait for one. */
+export const TOOL_CALL_TIMEOUT: Duration.Input = "240 seconds";
 
 /** Whether a JSON value is an object (not an array, not `null`). */
 export const isJsonObject = Schema.is(Schema.JsonObject);

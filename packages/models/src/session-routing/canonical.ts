@@ -203,12 +203,10 @@ const limitParts = (parts: CanonicalPart[], addedInput: CanonicalPart[]): Canoni
   if (addedInput.length === 0) return parts;
   let added = addedInput;
   let existingDropped = 0;
-  let hasAddedMarker = false;
   // SAFETY: added is non-empty at this point (a part was just appended).
   const lastAdded = added[added.length - 1] as CanonicalPart;
 
   if (truncatedMarker(lastAdded)) {
-    hasAddedMarker = true;
     existingDropped = lastAdded.originalSize;
     added = added.slice(0, -1);
   }
@@ -226,7 +224,7 @@ const limitParts = (parts: CanonicalPart[], addedInput: CanonicalPart[]): Canoni
 
   parts.push(...added);
 
-  if (hasAddedMarker || existingDropped > 0) return limitPartsCount(parts, existingDropped);
+  if (existingDropped > 0) return limitPartsCount(parts, existingDropped);
 
   return parts;
 };

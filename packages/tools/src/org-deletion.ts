@@ -15,7 +15,7 @@
  * expire within minutes, stay.
  */
 import { Effect } from "effect";
-import type { OrgDeletionStep } from "@commissary/core";
+import type { OrgDeletionProgress, OrgDeletionStep, OrgId } from "@commissary/core";
 import { controlPlaneOf } from "@commissary/state";
 import { type ToolsBindings, ToolsEnv } from "./env.ts";
 import { type McpOAuthConfig, mcpOAuthConfig } from "./oauth/config.ts";
@@ -29,26 +29,39 @@ const KV_PAGE = 100;
 const SANDBOX_PAGE = 20;
 
 /**
+ * Pages through a ControlPlane purge until nothing remains, within `budget` minus `reserve` calls kept for what
+ * follows: each page is one call of the ControlPlane and, counted against the budget too, one call per purged item.
+ */
+const deletePaged = async (
+  org: OrgId,
+  budget: number,
+  page: number,
+  reserve: number,
+  part: string,
+  purge: (page: number) => Promise<{ readonly purged: number; readonly remaining: number }>,
+): Promise<OrgDeletionProgress> => {
+  let calls = 0;
+
+  for (;;) {
+    if (budget - calls < page + reserve) return { complete: false, calls, part };
+    const { purged, remaining } = await purge(page);
+
+    calls += 1 + purged;
+
+    if (remaining === 0) return { complete: true, calls };
+  }
+};
+
+/**
  * Deletes the org's open sandbox sessions, a page at a time within `budget`: each page is one call of the ControlPlane
  * and, counted against the budget too, one call of each session's object.
  */
 export const deleteOrgSandboxSessions =
   (state: Pick<ToolsBindings, "CONTROL_PLANE">): OrgDeletionStep =>
-  async (org, budget) => {
-    let calls = 0;
-
-    for (;;) {
-      if (budget - calls < SANDBOX_PAGE + 1) return { complete: false, calls, part: "sandbox" };
-
-      const { purged, remaining } = await controlPlaneOf(state, org)
-        .tools()
-        .purgeSandboxSessions(SANDBOX_PAGE);
-
-      calls += 1 + purged;
-
-      if (remaining === 0) return { complete: true, calls };
-    }
-  };
+  (org, budget) =>
+    deletePaged(org, budget, SANDBOX_PAGE, 1, "sandbox", (page) =>
+      controlPlaneOf(state, org).tools().purgeSandboxSessions(page),
+    );
 
 /** Browser sessions deleted per call of the ControlPlane: each is one call of its own, from the ControlPlane. */
 const BROWSER_SESSION_PAGE = 20;
@@ -61,24 +74,20 @@ const BROWSER_SESSION_PAGE = 20;
 export const deleteOrgBrowserSessions =
   (env: Pick<ToolsBindings, "CONTROL_PLANE" | "USAGE">): OrgDeletionStep =>
   async (org, budget) => {
-    let calls = 0;
+    const progress = await deletePaged(
+      org,
+      budget,
+      BROWSER_SESSION_PAGE,
+      2,
+      "browser sessions",
+      (page) => controlPlaneOf(env, org).tools().purgeBrowserSessions(page),
+    );
 
-    for (;;) {
-      if (budget - calls < BROWSER_SESSION_PAGE + 2)
-        return { complete: false, calls, part: "browser sessions" };
-
-      const { purged, remaining } = await controlPlaneOf(env, org)
-        .tools()
-        .purgeBrowserSessions(BROWSER_SESSION_PAGE);
-
-      calls += 1 + purged;
-
-      if (remaining === 0) break;
-    }
+    if (!progress.complete) return progress;
 
     await deleteSessionRecords(env.USAGE, org);
 
-    return { complete: true, calls: calls + 1 };
+    return { complete: true, calls: progress.calls + 1 };
   };
 
 /** Browser crawls cancelled per call of the ControlPlane: each is one request of the ControlPlane's to the provider. */
@@ -90,21 +99,10 @@ const CRAWL_PAGE = 20;
  */
 export const deleteOrgBrowserCrawls =
   (state: Pick<ToolsBindings, "CONTROL_PLANE">): OrgDeletionStep =>
-  async (org, budget) => {
-    let calls = 0;
-
-    for (;;) {
-      if (budget - calls < CRAWL_PAGE + 1) return { complete: false, calls, part: "crawls" };
-
-      const { purged, remaining } = await controlPlaneOf(state, org)
-        .tools()
-        .purgeBrowserCrawls(CRAWL_PAGE);
-
-      calls += 1 + purged;
-
-      if (remaining === 0) return { complete: true, calls };
-    }
-  };
+  (org, budget) =>
+    deletePaged(org, budget, CRAWL_PAGE, 1, "crawls", (page) =>
+      controlPlaneOf(state, org).tools().purgeBrowserCrawls(page),
+    );
 
 /** Runs `steps` in turn within one budget, stopping at the first that is not complete. */
 const inTurn =

@@ -11,7 +11,6 @@ import { failureDetail, type UsageFailure } from "./failure.ts";
 import { mergeStreamUsageDetail } from "./parsers.ts";
 import type { UsageDetail, UsageRecord } from "./record.ts";
 import { emptyUsageDetail, hasNonZeroTokenUsage } from "./record.ts";
-import type { OrgId } from "@commissary/core";
 import { get, type Json } from "@commissary/json";
 
 /** `extractEffectiveServiceTier`: the first non-empty string `service_tier` of the body, its `request` or `interaction`. */
@@ -25,35 +24,11 @@ export const effectiveServiceTier = (body: Json | undefined): string | undefined
   return undefined;
 };
 
-export interface UsageReporterInit {
-  readonly requestId: string;
-  /** Inbound HTTP request id shared by all attempts (usage `trace_id`). */
-  readonly traceId?: string;
-  readonly provider: string;
-  readonly executorType: string;
-  readonly model: string;
-  readonly alias: string;
-  readonly endpoint: string;
-  readonly principalId: string;
-  readonly orgId: OrgId;
-  /** The caller's member id in the org (usage `member_id`), when they have one. */
-  readonly memberId?: string;
-  /** The credential is private (ADR 0023): the record is its owner's alone to read. */
-  readonly private?: boolean;
-  readonly authId: string;
-  readonly authType: string;
-  readonly source: string;
-  readonly stream: boolean;
-  readonly generate?: boolean;
-  readonly serviceTier: string;
-  readonly reasoningEffort?: string;
-  readonly requestedAt: number;
-  /** Canonical session identity of the request (explicit, derived or LCP); see `session-routing/routing.ts`. */
-  readonly sessionId?: string;
-  readonly parentSessionId?: string;
-  /** The credential's configured upstream base URL, when it has one. */
-  readonly baseUrl?: string;
-}
+/** What an attempt reports: every field of a {@link UsageRecord} except the attempt's outcomes and timing. */
+export type UsageReporterInit = Omit<
+  UsageRecord,
+  "latencyMs" | "ttftMs" | "failed" | "fail" | "detail" | "responseModel" | "cost"
+>;
 
 export class UsageReporter {
   #detail: UsageDetail | undefined;
@@ -72,6 +47,35 @@ export class UsageReporter {
     this.#reasoningEffort = init.reasoningEffort;
     this.#serviceTier = init.serviceTier;
     this.#model = init.model;
+  }
+
+  /** The attempt fields every record carries; the caller adds the record's model, detail and outcome fields. */
+  #recordBase(now: number, requestId: string, model: string, failed: boolean) {
+    const { init } = this;
+    const ttftAt = this.#ttftAt ?? this.#firstPacketAt;
+
+    return {
+      requestId,
+      ...(init.traceId !== undefined ? { traceId: init.traceId } : {}),
+      provider: init.provider,
+      executorType: init.executorType,
+      model,
+      alias: init.alias,
+      endpoint: init.endpoint,
+      principalId: init.principalId,
+      orgId: init.orgId,
+      ...(init.memberId === undefined ? {} : { memberId: init.memberId }),
+      ...(init.private === true ? { private: true } : {}),
+      authId: init.authId,
+      authType: init.authType,
+      source: init.source,
+      stream: init.stream,
+      ...(init.generate === false ? { generate: false } : {}),
+      requestedAt: init.requestedAt,
+      latencyMs: Math.max(0, now - init.requestedAt),
+      ...(ttftAt !== undefined ? { ttftMs: Math.max(0, ttftAt - init.requestedAt) } : {}),
+      failed,
+    };
   }
 
   /**
@@ -144,30 +148,8 @@ export class UsageReporter {
 
   /** The records of {@link publishAdditionalModel} (successful, same attempt metadata as the main record). */
   additionalRecords(now: number): UsageRecord[] {
-    const { init } = this;
-    const ttftAt = this.#ttftAt ?? this.#firstPacketAt;
-
     return this.#additional.splice(0).map(({ model, detail }) => ({
-      requestId: crypto.randomUUID(),
-      ...(init.traceId !== undefined ? { traceId: init.traceId } : {}),
-      provider: init.provider,
-      executorType: init.executorType,
-      model,
-      alias: init.alias,
-      endpoint: init.endpoint,
-      principalId: init.principalId,
-      orgId: init.orgId,
-      ...(init.memberId === undefined ? {} : { memberId: init.memberId }),
-      ...(init.private === true ? { private: true } : {}),
-      authId: init.authId,
-      authType: init.authType,
-      source: init.source,
-      stream: init.stream,
-      ...(init.generate === false ? { generate: false } : {}),
-      requestedAt: init.requestedAt,
-      latencyMs: Math.max(0, now - init.requestedAt),
-      ...(ttftAt !== undefined ? { ttftMs: Math.max(0, ttftAt - init.requestedAt) } : {}),
-      failed: false,
+      ...this.#recordBase(now, crypto.randomUUID(), model, false),
       detail,
       ...(this.#reasoningEffort !== undefined ? { reasoningEffort: this.#reasoningEffort } : {}),
       serviceTier: this.#serviceTier,
@@ -229,29 +211,8 @@ export class UsageReporter {
       init.executorType,
     );
 
-    const ttftAt = this.#ttftAt ?? this.#firstPacketAt;
-
     return {
-      requestId: init.requestId,
-      ...(init.traceId !== undefined ? { traceId: init.traceId } : {}),
-      provider: init.provider,
-      executorType: init.executorType,
-      model: this.#model,
-      alias: init.alias,
-      endpoint: init.endpoint,
-      principalId: init.principalId,
-      orgId: init.orgId,
-      ...(init.memberId === undefined ? {} : { memberId: init.memberId }),
-      ...(init.private === true ? { private: true } : {}),
-      authId: init.authId,
-      authType: init.authType,
-      source: init.source,
-      stream: init.stream,
-      ...(init.generate === false ? { generate: false } : {}),
-      requestedAt: init.requestedAt,
-      latencyMs: Math.max(0, now - init.requestedAt),
-      ...(ttftAt !== undefined ? { ttftMs: Math.max(0, ttftAt - init.requestedAt) } : {}),
-      failed: this.#failure !== undefined,
+      ...this.#recordBase(now, init.requestId, this.#model, this.#failure !== undefined),
       ...(this.#failure !== undefined ? { fail: this.#failure } : {}),
       detail,
       ...(this.#responseModel !== undefined ? { responseModel: this.#responseModel } : {}),
