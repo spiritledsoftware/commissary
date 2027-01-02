@@ -615,11 +615,7 @@ export const convertAntigravityResponseToClaude = (
               );
               params.hasContent = true;
             } else {
-              if (params.responseType !== 0) {
-                flushPendingToolInput();
-                appendEvent("content_block_stop", stop(params.responseIndex));
-                params.responseIndex++;
-              }
+              if (params.responseType !== 0) closeCurrentBlock();
 
               appendEvent(
                 "content_block_start",
@@ -660,11 +656,7 @@ export const convertAntigravityResponseToClaude = (
             );
             params.hasContent = true;
           } else if (partText !== "") {
-            if (params.responseType !== 0) {
-              flushPendingToolInput();
-              appendEvent("content_block_stop", stop(params.responseIndex));
-              params.responseIndex++;
-            }
+            if (params.responseType !== 0) closeCurrentBlock();
 
             appendEvent(
               "content_block_start",
