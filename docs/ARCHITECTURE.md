@@ -200,7 +200,9 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   and `SandboxSession` objects and the sandbox's exported entrypoints (`SandboxEgress`, `WorkspaceProxy`,
   `WorkspaceServiceProxy`), and nothing else: no routes, no domain, no `workers.dev` URL, and only the bindings their
   classes read. The app and the API Worker bind
-  them by the state Worker's script name, so a deploy uploads the state Worker first, and restarts the Durable Objects
+  the three core Durable Objects by the state Worker's script name (`BrowserSession` and `SandboxSession` are bound only
+  on the state Worker for its `ControlPlane`, and the sandbox's Dynamic Workers and computers reach the three
+  entrypoints over `ctx.exports`), so a deploy uploads the state Worker first, and restarts the Durable Objects
   only when their own code changed (Alchemy uploads a Worker again only when its bundle changes). A call cut off by
   that restart ("Durable Object reset because its code was updated") is sent once more on a new stub: both Workers wrap
   the namespaces of each invocation's `env` (`retryOnCodeUpdate`, `state/code-update-retry.ts`), and the wrapped stubs
@@ -1348,7 +1350,7 @@ evaluated per isolate and cached for 5 s (`ModelRegistry.snapshot`, `RegistrySna
     It sends the stored `etag`/`last_modified` as `If-None-Match`/`If-Modified-Since`, treats HTTP 304 as `unchanged`, and
     otherwise downloads the document (default `https://models.dev/api.json`, 30 s timeout, 16 MiB limit checked on
     `content-length` and while streaming), validates and trims it, stores it only when it changed (then drops the isolate
-    cache) and records the attempt in KV (`registry/refresh-status.json`: `attempted_at`, outcome, reason, `refreshed_at`,
+    cache) and records the attempt in KV (`registry/refresh-status.json`: `attempted_at`, `status`, `message`, `refreshed_at`,
     `etag` and `last_modified`; skipped and running attempts write nothing). A failed,
     oversized or invalid download keeps the stored catalog. `models.catalog` chooses the source: empty = official,
     `embed` = delete the stored copy and serve the bundled snapshot, `disabled` = never refresh, otherwise one http(s)
@@ -1440,11 +1442,12 @@ evaluated per isolate and cached for 5 s (`ModelRegistry.snapshot`, `RegistrySna
   index, so they equal `/v1/models`; a model whose only routes are cooling is unlisted but still shown. The body also carries
   `oauth.model-alias`, `oauth.excluded-models`, `force_model_prefix`, per-channel account counts, `config_version` and `revisions` (the revision of each
   channel's rules by channel, the `If-Match` value of rule edits, see _Config entries_ below). Contract: `@commissary/contract/routing`.
-  Deviations from Go: models are registered under the credential's **executor key** (`kimi.com` -> `kimi`), which is what
-  `PickRequest.providers` is matched against; the quota window starts at the model state's observation time; Go's
-  `GetFirstAvailableModel` sorts with an inconsistent comparator for models without `created`, the port is deterministic
-  (newest, then id); credential/catalog edits show up within the 5 s snapshot TTL (1 min for KV catalogs). Not ported: plugin
-  models and Home.
+
+Deviations from Go: models are registered under the credential's **executor key** (`kimi.com` -> `kimi`), which is what
+`PickRequest.providers` is matched against; the quota window starts at the model state's observation time; Go's
+`GetFirstAvailableModel` sorts with an inconsistent comparator for models without `created`, the port is deterministic
+(newest, then id); credential/catalog edits show up within the 5 s snapshot TTL (1 min for KV catalogs). Not ported: plugin
+models and Home.
 
 **Codex client catalog** (`GET /v1/models[/{id}]?client_version=...`, `registry/codex-client-models.ts`, port of
 `internal/client/codex/models`): every available model becomes an entry cloned from its template in `codex_client_models.json`
@@ -2764,8 +2767,8 @@ once; a 401 retry keeps the rejected attempt's failed record, a failed-over cred
 - **TTFT** (`ttft.ts` + reporter): `markFirstByte` (non-stream: effective TTFT), `recordFirstPacket` /
   `observeTokenEvent(now, isToken)` (streams: first substantive token event, first packet as fallback). Codex, xAI and Meta streams use
   `isResponsesTokenEvent` (Meta through the shared Responses SSE reader), OpenAI-compatible Chat streams use
-  `isChatTokenEvent`, and Antigravity uses `isGeminiTokenEvent`; Claude, Kimi, Copilot, Devin and System One still mark
-  the first response byte.
+  `isChatTokenEvent`, and Antigravity uses `isGeminiTokenEvent`; Claude, Gemini/Vertex, OpenCode, Kimi, Copilot, Devin
+  and System One still mark the first response byte.
 - **Persistence** (`d1.ts`, `d1-sink.ts`, `migrations/usage/0001_usage_records.sql`): table `usage_records` (primary key =
   attempt `request_id`, `trace_id` = inbound request id, raw token columns plus the `acct_*` breakdown columns,
   `exported_at` for the queue; `migrations/usage/0002_usage_sessions.sql` adds `session_id`, `parent_session_id` and `base_url`: the

@@ -50,4 +50,4 @@ ADR 0048 removes hosted agents, so nothing starts `AgentRun` or `AgentSchedule` 
 
 ## Amendment: session Durable Objects
 
-The state Worker also defines and exports the Tools area's session Durable Objects, `BrowserSession` (ADR 0039) and `SandboxSession` (ADR 0041), together with the sandbox's exported entrypoints `SandboxEgress`, `WorkspaceProxy` and `WorkspaceServiceProxy` (`apps/state/src/index.ts`; `alchemy.run.ts`). The app and API Workers bind them by the state Worker's `scriptName`, as they do the core Durable Objects above.
+The state Worker also defines and exports the Tools area's session Durable Objects, `BrowserSession` (ADR 0039) and `SandboxSession` (ADR 0041), together with the sandbox's exported entrypoints `SandboxEgress`, `WorkspaceProxy` and `WorkspaceServiceProxy` (`apps/state/src/index.ts`; `alchemy.run.ts`). Only the state Worker binds `BrowserSession` and `SandboxSession` (reached only by its `ControlPlane`), and the sandbox's Dynamic Workers and computers reach the three entrypoints over `ctx.exports`; the app and API Workers still bind only the three core Durable Objects by the state Worker's `scriptName`.

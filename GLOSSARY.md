@@ -419,8 +419,8 @@ credential.
 _Avoid_: peek, first byte
 
 **Selection**:
-Choosing the credential for an attempt. Commissary keeps the credentials that the principal's grants allow; a
-session-affinity binding outranks priority; otherwise it takes the highest priority tier and applies the routing
+Choosing the credential for an attempt. Commissary keeps the available credentials that the principal's grants allow;
+a session-affinity binding outranks priority; otherwise it takes the highest priority tier and applies the routing
 strategy.
 _Avoid_: scheduling, rotation
 
