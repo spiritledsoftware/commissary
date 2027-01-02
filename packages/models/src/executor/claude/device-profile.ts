@@ -18,9 +18,7 @@ import type { Config } from "../../config/schema.ts";
 import {
   type BackendResolver,
   bestEffort,
-  fixedBackend,
   keepValue,
-  makeMemoryBackend,
   putValue,
   resolveBackend,
   type SessionAddress,
@@ -282,7 +280,3 @@ export const makeSessionStateDeviceProfileStore = (
     );
   },
 });
-
-/** In-memory store for tests (`now` is injectable). */
-export const makeMemoryDeviceProfileStore = (now?: () => number): DeviceProfileStore =>
-  makeSessionStateDeviceProfileStore(fixedBackend(makeMemoryBackend(now)));

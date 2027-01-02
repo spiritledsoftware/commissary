@@ -43,9 +43,6 @@ const sessionFor = (key: string): AgentSession => {
   return created;
 };
 
-/** Test hook: forgets every session's cascade. */
-export const resetAgentSessions = (): void => sessions.clear();
-
 /**
  * `antigravityAgentProgress`: model turns that generated something, and tool results (native tool results can carry
  * the model role; they are steps, not further model calls).

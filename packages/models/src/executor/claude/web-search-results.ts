@@ -23,8 +23,6 @@ import { type Json, get, isJsonArray, tryParseJson } from "@commissary/json";
 import {
   type BackendResolver,
   bestEffort,
-  fixedBackend,
-  makeMemoryBackend,
   resolveBackend,
   type SessionAddress,
   type StateOp,
@@ -140,10 +138,6 @@ export const makeSessionStateWebSearchResultStore = (
           }),
         ),
 });
-
-/** In-memory store for tests. */
-export const makeMemoryWebSearchResultStore = (now?: () => number): WebSearchResultStore =>
-  makeSessionStateWebSearchResultStore(fixedBackend(makeMemoryBackend(now)));
 
 /** The `web_search_tool_result` of a Claude content block, when it carries content. */
 const resultOfBlock = (block: Json | undefined): WebSearchResult | undefined => {

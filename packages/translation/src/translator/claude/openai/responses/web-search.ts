@@ -77,10 +77,6 @@ export const buildResponsesWebSearchCallItem = (
   return item;
 };
 
-/** Inverse of `buildResponsesWebSearchCallItem`: rebuilds the Claude block pair for a replayed turn. */
-export const convertResponsesWebSearchCallToClaudeBlocks = (item: Json): JsonObject[] =>
-  convertResponsesWebSearchCallToClaudeBlocksWithQuery(item, "", true);
-
 /**
  * Rebuilds the `server_tool_use` block, using `fallbackQuery` when the item carries no query, and the result block
  * only when `withResult` is set.

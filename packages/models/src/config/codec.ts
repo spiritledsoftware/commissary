@@ -13,13 +13,7 @@
  */
 import { Effect, Match, Predicate, Schema, SchemaIssue } from "effect";
 import { LineCounter, parseDocument } from "yaml";
-import {
-  isJsonArray,
-  isJsonObject,
-  jsonEquals,
-  type Json,
-  type JsonObject,
-} from "@commissary/json";
+import type { Json } from "@commissary/json";
 import { ConfigValidationError, configPath } from "./errors.ts";
 import { normalizeConfig } from "./normalize.ts";
 import { prepareDocument } from "./document.ts";
@@ -201,39 +195,3 @@ export const parseConfigYaml = (text: string): Effect.Effect<Config, ConfigValid
 
 /** The JSON-compatible v8 document of `config` (all defaults included). */
 export const encodeConfig = (config: Config): ConfigEncoded => encodeSchema(config);
-
-let defaultsDocument: ConfigEncoded | undefined;
-
-const defaults = (): ConfigEncoded =>
-  (defaultsDocument ??= encodeSchema(Schema.decodeUnknownSync(Config)({})));
-
-/** Recursively drops values that equal the corresponding default, so exported YAML only lists what was set. */
-const omitDefaults = (value: Json, base: Json | undefined): Json | undefined => {
-  if (base !== undefined && jsonEquals(value, base)) return undefined;
-
-  if (isJsonObject(value)) {
-    const out: Record<string, Json> = {};
-    const baseObject = isJsonObject(base) ? base : {};
-
-    for (const [key, child] of Object.entries(value)) {
-      const kept = omitDefaults(child, baseObject[key]);
-
-      if (kept !== undefined) out[key] = kept;
-    }
-
-    return out;
-  }
-
-  return isJsonArray(value) && value.length === 0 && base === undefined ? undefined : value;
-};
-
-/**
- * `document` (a v8 JSON document, e.g. a masked copy of the stored one) without the values that equal their
- * defaults, `config-version: 8` first: what the sparse YAML export lists.
- */
-export const sparseDocument = (document: Json): JsonObject => {
-  // SAFETY: the defaults document is encoded by the config schema, hence plain JSON.
-  const sparse = omitDefaults(document, defaults() as Json);
-
-  return Object.assign({ "config-version": 8 }, isJsonObject(sparse) ? sparse : {});
-};

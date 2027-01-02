@@ -174,30 +174,6 @@ export const inBandErrorStatus = (root: Json | undefined): number | undefined =>
   return status >= 400 && status <= 599 ? status : 502;
 };
 
-/** A chunk is terminal when it carries a finishReason, or when its translation ends the client stream. */
-export const isTerminalPayload = (payload: string): boolean =>
-  finishReasonOf(tryParseJson(payload)) !== "";
-
-/** Whether a translated client chunk ends the stream (`[DONE]`, `response.completed`, `message_stop`, finish_reason). */
-export const isTerminalClientChunk = (chunk: string): boolean => {
-  for (const line of chunk.split("\n")) {
-    const trimmed = line.trim();
-
-    if (trimmed === "data: [DONE]" || trimmed === "[DONE]") return true;
-    const payload = jsonPayload(line);
-
-    if (payload === undefined) continue;
-    const root = tryParseJson(payload);
-    const type = asString(get(root, "type"));
-
-    if (type === "response.completed" || type === "message_stop") return true;
-
-    if (asString(get(root, "choices.0.finish_reason")).trim() !== "") return true;
-  }
-
-  return false;
-};
-
 /** `convertStreamToNonStream`: merges the streamed `response` objects into one non-stream response. */
 export const convertStreamToNonStream = (lines: ReadonlyArray<string>): Json => {
   let responseTemplate: JsonObject | undefined;

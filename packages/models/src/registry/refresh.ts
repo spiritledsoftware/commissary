@@ -39,9 +39,6 @@ import { type ModelsDevCatalog, trimModelsDev } from "./models-dev.ts";
 import { ModelsEnv } from "../env.ts";
 import { deploymentKvOf } from "../kv.ts";
 
-/** The three-hourly cron trigger (`CRONS` in alchemy.run.ts) runs this refresh. */
-export const MODELS_REFRESH_INTERVAL_HOURS = 3;
-
 /** Minimum age before a cron run re-fetches when a stored catalog is already present (manual panel refresh always checks). */
 export const CRON_REFRESH_MIN_AGE_MS = 12 * 60 * 60_000;
 

@@ -672,6 +672,3 @@ export const prepareFingerprints = (turns: ReadonlyArray<CanonicalTurn>): LcpPre
     envDigest: environmentDigest(turns),
   };
 };
-
-/** Export for tests: the canonical parts of a value. */
-export const canonicalPartsOf = canonicalPartsFromJson;

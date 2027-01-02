@@ -399,26 +399,6 @@ const historyToolIdentities = (root: Json | undefined): string[] => {
   return ids;
 };
 
-/** Names (Responses identity and Claude name) of declared custom tools. */
-export const responsesCustomToolNames = (
-  request: Json | undefined,
-  nativeToolSearch = false,
-): Set<string> => {
-  const names = new Set<string>();
-  const winners = responsesToolWinners(request, nativeToolSearch);
-  const toolNames = ClaudeToolNames.build(request, nativeToolSearch, winners);
-
-  for (const [name, descriptor] of winners) {
-    if (descriptor.toolType !== "custom") continue;
-    names.add(name);
-    const claudeName = toolNames.claudeName(name);
-
-    if (claudeName !== "") names.add(claudeName);
-  }
-
-  return names;
-};
-
 export type SplitResponsesQualifiedFunctionCallResult = { name: string; namespace: string };
 
 /** `splitResponsesQualifiedFunctionCallFromRequest`. */

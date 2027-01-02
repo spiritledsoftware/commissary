@@ -262,9 +262,6 @@ const BY_PATH: ReadonlyMap<string, FieldSpec> = new Map(FIELDS.map((spec) => [sp
 
 export const fieldSpec = (path: string): FieldSpec | undefined => BY_PATH.get(path);
 
-export const sectionFields = (section: SectionId): ReadonlyArray<FieldSpec> =>
-  FIELDS.filter((spec) => spec.section === section);
-
 /** The form control's id for a field (also where a server problem about it is shown). */
 export const fieldId = (path: string): string => `setting-${path.replaceAll(".", "-")}`;
 
@@ -773,19 +770,6 @@ const draftWrites = (
   }
 
   return writes;
-};
-
-/**
- * The patch a draft becomes against `view`: each changed leaf, `null` when it goes back to the default. `undefined`
- * when nothing changed or an input is invalid (`draftErrors` says what).
- */
-export const draftPatch = (
-  edits: Edits,
-  view: Pick<SettingsView, "values" | "defaults">,
-): SettingsPatchType | undefined => {
-  const writes = draftWrites(edits, view);
-
-  return writes === undefined || writes.length === 0 ? undefined : patchOf(writes);
 };
 
 /**
