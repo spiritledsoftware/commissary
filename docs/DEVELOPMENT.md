@@ -644,27 +644,21 @@ assertion that cannot be removed carries a `// SAFETY: <invariant>` comment on t
     republished.
 - Vite+ (`vite-plus`, ADR 0049) bundles Vite, Vitest, Oxlint and Oxfmt; the catalog pins it exactly, with `vite` as its
   core (`npm:@voidzero-dev/vite-plus-core@<version>`, which Dependabot does
-  not move). Vite+ 1.7 depends on Vitest 5.1.0, which the workerd tests do not pass yet (see
-  `@cloudflare/vitest-plugin` below), so `pnpm-workspace.yaml`'s `overrides` hold `vitest` and the `@vitest/*` packages
-  at 5.0.5 under it (ADR 0051). Drop those overrides, move the catalog's `vitest` to the one Vite+ depends on, and drop
-  Dependabot's `ignore` entry for `vitest` (`.github/dependabot.yml`) once the workerd tests pass on it. Test files import `vite-plus/test` (Vitest's API), and `vite-plus/lint/plugins`
+  not move) and `vitest` at the version Vite+ depends on (`5.1.2` in Vite+ 1.12, matching `@cloudflare/vitest-plugin`
+  1.13.2). Test files import `vite-plus/test` (Vitest's API), and `vite-plus/lint/plugins`
   replaces `@oxlint/plugins` in the lint plugins (`vite-plus/prefer-vite-plus-imports` reports the old imports).
 - TypeScript 7.1 through tsrs (`tsrs`, a Rust port of TypeScript 7 that takes `tsc`'s flags; ADR 0046), pinned exactly
-  in the catalog: its version names the TypeScript release it ports (`0.25.0-ts7.1.0-beta` ports 7.1.0-beta), so an
-  upgrade is a deliberate edit. `@effect/tsgo`, which patches only the tsrs versions it lists, moves with it in the
-  same Dependabot group. Vite+ depends on a tsrs of its own (`7.1.0-beta.tsrs2` in 1.7) for oxlint's type-aware
-  backend ("Lint and format", ADR 0051): keep both on the same TypeScript release. Each program has its own tsconfig extending `tsconfig.base.json`: `apps/app/tsconfig.json`
+  in the catalog (`7.1.0`, matching the `tsrs` Vite+ 1.12 bundles for oxlint's type-aware backend, ADR 0051, so one
+  `tsrs` install serves both typecheck and type-aware lint). `@effect/tsgo` patches only the tsrs versions it lists and
+  moves with it in the same Dependabot group. Each program has its own tsconfig extending `tsconfig.base.json`: `apps/app/tsconfig.json`
   (app Worker, workerd types), `apps/api/tsconfig.json` (API Worker, workerd types), `apps/auth/tsconfig.json` (auth Worker, workerd types), `apps/state/tsconfig.json` (state Worker, workerd types), `apps/web/tsconfig.app.json` (panel, DOM types) and `tsconfig.node.json` (its Node.js side),
   `packages/contract/tsconfig.json` (no runtime types), `packages/auth`, `packages/core`, `packages/json` and `packages/translation` (Node.js types,
   no Workers types), `packages/state`, `packages/billing`, `packages/models` and `packages/tools` (workerd types, with the Node.js tests of `test/unit/`
   checked in the same program) and the root's `tsconfig.infra.json` (deploy code, Node.js types). tsrs only checks (`noEmit`); `vp run` caches it. The installed tsrs is Effect-patched, so it also reports the Effect diagnostics ("Lint and format", ADR 0047). The `typescript` package is no longer a dependency of the
   repository; it is still installed for commitlint's config loader, which declares it as a peer.
 - `@cloudflare/vitest-plugin` (successor of `@cloudflare/vitest-pool-workers`) is used because it supports vitest 5,
-  which `@effect/vitest@4` requires. Vitest is held at 5.0.x (the catalog's `vitest` and the `@vitest/*` overrides): under 5.1 with the plugin, work a
-  test schedules (a forked fiber's start, a timer) does not run while the test awaits RPC to the test Worker's own
-  Durable Objects, and alarms set past 2189 or `AsyncLocalStorage`-bound calls outside their request also fail on 5.1.
-  Move it (above) once those pass on the new version; they still failed on Vitest 5.1.0 with `@cloudflare/vitest-plugin` 1.8.4. The workerd projects
-  also turn Vitest's file-system module cache off (`tools/vitest/workerd.ts`).
+  which `@effect/vitest@4` requires. The workerd projects also turn Vitest's file-system module cache off
+  (`tools/vitest/workerd.ts`).
 - `alchemy` (2.0.0 beta, pinned) needs `@effect/platform-node` for its CLI, which runs on Node.js (it hands itself to
   Bun only when Bun launched it); `@distilled.cloud/cloudflare` is pinned to
   the version `@alchemy.run/cloudflare` uses (the Access settings step calls the Cloudflare API with Alchemy's
