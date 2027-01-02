@@ -182,32 +182,9 @@ export const shouldRefresh = (
   subject: RefreshSubject & { readonly disabled: boolean },
   state: CredentialState,
 ): boolean => {
-  if (!hasRefreshCredential(subject) || isTerminalRefreshState(state, subject.disabled))
-    return false;
+  const next = nextRefreshCheckAt(now, subject, state);
 
-  if (state.nextRefreshAfter !== 0 && now < state.nextRefreshAfter) return false;
-
-  const last = lastRefreshAt(subject);
-  const expiry = expirationTime(subject.metadata, state.rejectedAccessToken);
-  const interval = preferredIntervalMs(subject);
-
-  if (interval > 0) {
-    if (expiry !== undefined && (expiry <= now || expiry - now <= interval)) return true;
-
-    if (last === undefined) return true;
-
-    return now - last >= interval;
-  }
-
-  const lead = refreshLeadMs(subject.provider);
-
-  if (lead === undefined) return false;
-
-  if (expiry !== undefined) return expiry - now <= lead;
-
-  if (last !== undefined) return now - last >= lead;
-
-  return true;
+  return next !== undefined && next <= now;
 };
 
 /**

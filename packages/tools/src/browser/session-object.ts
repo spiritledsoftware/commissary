@@ -870,24 +870,37 @@ export class BrowserSession extends DurableObject<BrowserSessionEnv> {
     });
   }
 
+  /**
+   * Runs `use` on the cached browser, reaching the provider's again once when that connection reported `BrowserGone`,
+   * or on a newly reached one, and answers the browser it ran on with `use`'s value.
+   */
+  #withBrowser<A>(
+    session: StoredSession,
+    provider: BrowserSessionProvider,
+    use: (browser: ProviderBrowser) => Effect.Effect<A, BrowserFailure>,
+  ): Effect.Effect<{ readonly browser: ProviderBrowser; readonly value: A }, BrowserFailure> {
+    const cached = this.#browser;
+
+    const run = (browser: ProviderBrowser) =>
+      use(browser).pipe(Effect.map((value) => ({ browser, value })));
+
+    const reach = provider.connect(session.browser);
+
+    return cached === undefined
+      ? Effect.flatMap(reach, run)
+      : run(cached).pipe(Effect.catchTag("BrowserGone", () => Effect.flatMap(reach, run)));
+  }
+
   /** The browser's state now, for a save; why it could not be read when it could not. */
   async #state(session: StoredSession): Promise<SavedState> {
     const provider = this.sessionProvider(session.source);
 
     if (provider === undefined) return { failed: CLOSED_BECAUSE.provider };
-
-    const read = (browser: ProviderBrowser) =>
-      browser.storageState().pipe(Effect.map((state) => ({ browser, state })));
-
-    const reach = Effect.flatMap(provider.connect(session.browser), read);
     const cached = this.#browser;
 
     return await Effect.runPromise(
-      (cached === undefined
-        ? reach
-        : read(cached).pipe(Effect.catchTag("BrowserGone", () => reach))
-      ).pipe(
-        Effect.map(({ browser, state }) => {
+      this.#withBrowser(session, provider, (browser) => browser.storageState()).pipe(
+        Effect.map(({ browser, value: state }) => {
           this.#browser = browser;
 
           return { state, reconnected: session.reconnected === true || browser !== cached };
@@ -1521,20 +1534,11 @@ export class BrowserSession extends DurableObject<BrowserSessionEnv> {
 
     if (provider === undefined) return { gone: true };
     const view = { tab: session.tab, masks: session.masks };
-
-    const run = (browser: ProviderBrowser) =>
-      currentTab(browser, view).pipe(
-        Effect.flatMap(({ tab }) => use(tab)),
-        Effect.map((value) => ({ browser, value })),
-      );
-
-    const reach = provider.connect(session.browser);
     const cached = this.#browser;
 
     return await Effect.runPromise(
-      (cached === undefined
-        ? Effect.flatMap(reach, run)
-        : run(cached).pipe(Effect.catchTag("BrowserGone", () => Effect.flatMap(reach, run)))
+      this.#withBrowser(session, provider, (browser) =>
+        currentTab(browser, view).pipe(Effect.flatMap(({ tab }) => use(tab))),
       ).pipe(
         Effect.map(({ browser, value }) => {
           this.#browser = browser;
@@ -1568,20 +1572,13 @@ export class BrowserSession extends DurableObject<BrowserSessionEnv> {
     }
 
     const view = { tab: session.tab, masks: session.masks, maskUrls: session.maskUrls };
-
-    const run = (browser: ProviderBrowser) =>
-      runOperation(browser, view, operation).pipe(Effect.map((done) => ({ browser, done })));
-
-    const reach = provider.connect(session.browser);
     const cached = this.#browser;
 
     const outcome = await Effect.runPromise(
-      (cached === undefined
-        ? Effect.flatMap(reach, run)
-        : // A kept connection that dropped is reached again once; the browser is gone only if that fails too.
-          run(cached).pipe(Effect.catchTag("BrowserGone", () => Effect.flatMap(reach, run)))
+      this.#withBrowser(session, provider, (browser) =>
+        runOperation(browser, view, operation),
       ).pipe(
-        Effect.map((ran) => ({ ran })),
+        Effect.map(({ browser, value: done }) => ({ ran: { browser, done } })),
         Effect.catchTags({
           BrowserGone: () => Effect.succeed({ gone: true as const }),
           BrowserProviderError: (error) =>
@@ -1717,7 +1714,7 @@ export const browserSessionStub = (namespace: BrowserSessionNamespace, org: stri
  */
 const asAnswer = (answer: SessionAnswer | Schema.JsonObject): SessionAnswer =>
   // SAFETY: an object from #214 on answers a metered call with a `SessionAnswer`, whose `result` a tool result lacks.
-  "result" in answer ? (answer as SessionAnswer) : untimed(answer as Schema.JsonObject);
+  "result" in answer ? (answer as SessionAnswer) : untimed(answer);
 
 /**
  * How the Tools part reaches its org's sessions: opening one (with its id), calling a tool in one, and closing one,

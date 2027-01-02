@@ -11,7 +11,11 @@ import { Predicate } from "effect";
 import { type Json, type JsonObject, tryParseJson } from "@commissary/json";
 import { isArr, isObj } from "@commissary/translation";
 import { ExecutionError } from "../errors.ts";
-import { isOpenAICompatErrorEvent, openAICompatStreamDataError } from "../openai-compat/stream.ts";
+import {
+  isOpenAICompatErrorEvent,
+  openAICompatStreamDataError,
+  SseFrameAssembler,
+} from "../openai-compat/stream.ts";
 
 interface CallParts {
   id?: string;
@@ -182,14 +186,11 @@ export const collectChatStream = (
     return { text: trimmedBody };
 
   const collector = new Collector();
-  let event = "";
-  let data: string[] = [];
+  const frames = new SseFrameAssembler();
 
   const frame = (): ExecutionError | "done" | undefined => {
-    const payload = data.join("\n").trim();
-    const name = event;
-    event = "";
-    data = [];
+    const { event: name, data: dataLines } = frames.take();
+    const payload = dataLines.join("\n").trim();
 
     if (payload === "")
       return isOpenAICompatErrorEvent(name)
@@ -222,11 +223,10 @@ export const collectChatStream = (
       continue;
     }
 
-    if (line.startsWith("data:")) data.push(line.slice(5).trim());
-    else if (line.startsWith("event:")) event = line.slice(6).trim();
+    frames.pushLine(line);
   }
 
-  if (data.length > 0) {
+  if (frames.pending) {
     const step = frame();
 
     if (step !== undefined && step !== "done") return { error: step };

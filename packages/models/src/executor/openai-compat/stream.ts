@@ -89,6 +89,39 @@ export const openAICompatStreamDataError = (
 
 const gatewayError = (message: string) => new ExecutionError({ status: 502, message });
 
+/** One SSE frame: its `event:` name and its data lines. */
+export interface SseFrame {
+  readonly event: string;
+  readonly data: ReadonlyArray<string>;
+}
+
+/** Accumulates SSE `event:`/`data:` lines into frames (the caller ends a frame on an empty line or EOF). */
+export class SseFrameAssembler {
+  #event = "";
+  #data: string[] = [];
+
+  /** Whether data lines are waiting for the frame end. */
+  get pending(): boolean {
+    return this.#data.length > 0;
+  }
+
+  /** Feeds one trimmed, non-empty line; other lines are ignored. */
+  pushLine(line: string): void {
+    if (line.startsWith("data:")) this.#data.push(line.slice(5).trim());
+    else if (line.startsWith("event:")) this.#event = line.slice(6).trim();
+  }
+
+  /** Ends the pending frame: its event and data, resetting the assembler for the next one. */
+  take(): SseFrame {
+    const frame = { event: this.#event, data: this.#data };
+
+    this.#event = "";
+    this.#data = [];
+
+    return frame;
+  }
+}
+
 export interface OpenAICompatStreamOptions {
   readonly registry: TranslatorRegistry;
   /** Client protocol of the response. */
@@ -101,8 +134,7 @@ export interface OpenAICompatStreamOptions {
 }
 
 export class OpenAICompatStreamReader {
-  #event = "";
-  #data: string[] = [];
+  #frames = new SseFrameAssembler();
   #seenDone = false;
   #sawFinishReason = false;
   #failed = false;
@@ -130,10 +162,7 @@ export class OpenAICompatStreamReader {
   }
 
   #processFrame(): StreamStep {
-    const event = this.#event;
-    const dataLines = this.#data;
-    this.#event = "";
-    this.#data = [];
+    const { event, data: dataLines } = this.#frames.take();
 
     if (dataLines.length === 0) {
       return isOpenAICompatErrorEvent(event)
@@ -188,18 +217,6 @@ export class OpenAICompatStreamReader {
 
     if (trimmed === "") return this.#processFrame();
 
-    if (trimmed.startsWith("data:")) {
-      this.#data.push(trimmed.slice(5).trim());
-
-      return NONE;
-    }
-
-    if (trimmed.startsWith("event:")) {
-      this.#event = trimmed.slice(6).trim();
-
-      return NONE;
-    }
-
     if (trimmed.startsWith(":") || trimmed.startsWith("id:") || trimmed.startsWith("retry:"))
       return NONE;
 
@@ -208,6 +225,8 @@ export class OpenAICompatStreamReader {
       return this.#fail(gatewayError(trimmed), [], true);
     }
 
+    this.#frames.pushLine(trimmed);
+
     return NONE;
   }
 
@@ -215,7 +234,7 @@ export class OpenAICompatStreamReader {
   end(): StreamStep {
     const chunks: string[] = [];
 
-    if (!this.finished && this.#data.length > 0) {
+    if (!this.finished && this.#frames.pending) {
       const step = this.#processFrame();
       chunks.push(...step.chunks);
 

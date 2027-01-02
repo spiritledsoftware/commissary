@@ -86,7 +86,6 @@ interface SqlMetrics {
   readonly rowsRead: number;
   readonly resolutionTableQueries: number;
   readonly resolutionTableRowsRead: number;
-  readonly durationMs: number;
 }
 
 const RESOLUTION_TABLES = /\b(?:toolkits|toolkit_tools|tool_overrides|built_in_toolkits)\b/i;
@@ -125,8 +124,6 @@ const measureSqlInDo = async (
     // SAFETY: restored to `originalExec` in `finally`.
     (sql as { exec: typeof sql.exec }).exec = wrappedExec;
 
-    const start = performance.now();
-
     try {
       // SAFETY: `ControlPlane` composes the `tools` part (`test/worker.ts`).
       const toolsPart = inObjectPart(instance as never, "tools" as never) as ToolsPart;
@@ -136,8 +133,6 @@ const measureSqlInDo = async (
       // SAFETY: restoring original `exec` method.
       (sql as { exec: typeof sql.exec }).exec = originalExec;
     }
-
-    const durationMs = performance.now() - start;
 
     for (const { cursor, resolutionTable } of cursors) {
       rowsRead += cursor.rowsRead;
@@ -150,7 +145,6 @@ const measureSqlInDo = async (
       rowsRead,
       resolutionTableQueries,
       resolutionTableRowsRead,
-      durationMs,
     };
   });
 

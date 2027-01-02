@@ -102,19 +102,8 @@ const partText = (item: Json): string => {
 };
 
 /** `flattenOpenAIToolResultContent`. */
-const flattenContent = (content: Json): string => {
-  if (typeof content === "string") return content;
-
-  if (isJsonArray(content)) return content.map(partText).join("\n\n");
-
-  if (isJsonObject(content)) {
-    if (isImagePart(content)) return IMAGE_OMITTED_TEXT;
-
-    if (typeof content["text"] === "string") return content["text"];
-  }
-
-  return JSON.stringify(content);
-};
+const flattenContent = (content: Json): string =>
+  isJsonArray(content) ? content.map(partText).join("\n\n") : partText(content);
 
 /** gjson `.String()` of a value: strings unwrapped, others as raw JSON, missing as empty. */
 const gjsonString = (value: Json | undefined): string =>

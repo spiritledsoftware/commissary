@@ -39,8 +39,7 @@ import {
 } from "@commissary/core";
 import { signingClient } from "../signing/sign.ts";
 import { type StaticSecret, signsEachRequest, type UpstreamSecret } from "../toolkits/secret.ts";
-import { TOOL_CALL_TIMEOUT } from "../mcp/client.ts";
-import { JSON_MEDIA_TYPE } from "./shared.ts";
+import { JSON_MEDIA_TYPE, TOOL_CALL_TIMEOUT } from "./shared.ts";
 
 /** The most of an answer a tool result shows; the rest is cut, and the result says so. */
 export const MAX_ANSWER_BYTES = 64 * 1024;

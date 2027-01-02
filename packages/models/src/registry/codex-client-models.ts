@@ -829,8 +829,6 @@ const applyModelMetadata = (
     entry["max_context_window"] = contextWindow;
   }
 
-  if ("available_in_plans" in model)
-    entry["available_in_plans"] = clone(model["available_in_plans"]);
   // Codex 0.156+ caps an explicit model_catalog_url body at 1MiB: non-template models get compact instructions.
   useCompactInstructions(entry);
 };
@@ -907,7 +905,6 @@ export const buildCodexClientModels = (input: CodexClientModelsInput): JsonObjec
       applyModelCapabilities(input, entry, id, metadataId, input.lookupModelInfo(id));
       setIfString(entry, "display_name", model);
       setIfString(entry, "description", model);
-      setIfString(entry, "base_instructions", model);
       applyMaxContextLengthOverride(entry, model);
       applyMaxTokens(entry, model);
       applyProviderCapabilities(entry, id, true, input);

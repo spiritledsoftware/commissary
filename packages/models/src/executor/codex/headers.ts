@@ -323,7 +323,6 @@ export const buildCodexWebsocketHeaders = (input: CodexWebsocketHeaderInput) => 
     session = crypto.randomUUID();
 
   if (session !== "") headers["session_id"] = session;
-  delete headers["session-id"];
 
   if (input.nativeRequest && isCodexCloakingDisabled(config, credential)) {
     delete headers["session_id"];

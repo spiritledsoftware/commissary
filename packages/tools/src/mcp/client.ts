@@ -20,7 +20,6 @@
  * the client does not read (a redirect, a refusal, the session's end) is cancelled. Error messages never quote the URL
  * (a query parameter may carry the key) nor the server's body.
  */
-import { Buffer } from "node:buffer";
 import { type Duration, Effect, Option, Schema, Stream } from "effect";
 import {
   FetchHttpClient,
@@ -30,10 +29,13 @@ import {
   type HttpClientResponse,
 } from "effect/http";
 import { OUTBOUND_REFUSED_MESSAGE, outboundRefusalOf } from "@commissary/core";
+import { signRequest } from "../http/call.ts";
+import { isJsonObject, TOOL_CALL_TIMEOUT } from "../http/shared.ts";
 import { signingClient } from "../signing/sign.ts";
-import { signsEachRequest, type UpstreamSecret } from "../toolkits/secret.ts";
+import type { UpstreamSecret } from "../toolkits/secret.ts";
 import { encodeHeaderValue } from "./header-value.ts";
-import { isJsonObject } from "../http/shared.ts";
+
+export { TOOL_CALL_TIMEOUT };
 
 /** The 2025 revision the handshake asks for; the server may answer an older one. */
 const LEGACY_PROTOCOL_VERSION = "2025-11-25";
@@ -129,40 +131,6 @@ const tooLarge = new McpError({
   reason: "too_large",
   message: "the MCP server's answer is too large",
 });
-
-/** `request` signed in with `secret` (one signed per request, by the client {@link post} sends through). */
-const authorize = (
-  request: HttpClientRequest.HttpClientRequest,
-  secret: UpstreamSecret,
-): HttpClientRequest.HttpClientRequest => {
-  // Signed as each request is sent (`signingClient`).
-  if (signsEachRequest(secret)) return request;
-
-  switch (secret.kind) {
-    case "none":
-      return request;
-    case "bearer":
-      return HttpClientRequest.setHeader(request, "authorization", `Bearer ${secret.token}`);
-    case "header":
-      return HttpClientRequest.setHeader(request, secret.name, secret.value);
-    case "query":
-      return HttpClientRequest.appendUrlParam(request, secret.name, secret.value);
-    case "basic":
-      return HttpClientRequest.setHeader(
-        request,
-        "authorization",
-        `Basic ${Buffer.from(`${secret.username}:${secret.password}`, "utf8").toString("base64")}`,
-      );
-    case "compound": {
-      let signed = HttpClientRequest.setHeaders(request, Object.fromEntries(secret.headers));
-
-      for (const [name, value] of secret.query)
-        signed = HttpClientRequest.appendUrlParam(signed, name, value);
-
-      return signed;
-    }
-  }
-};
 
 /** Where the conversation with the server stands: the negotiated revision and the session, once known. */
 interface Session {
@@ -299,12 +267,13 @@ const post = Effect.fnUntraced(function* (
   let url = source;
 
   for (let hop = 0; ; hop += 1) {
-    const request = authorize(
+    const request = signRequest(
       HttpClientRequest.post(url).pipe(
         HttpClientRequest.setHeaders(headers),
         HttpClientRequest.bodyJsonUnsafe(body),
       ),
       secret,
+      undefined,
     );
 
     const response = yield* client
@@ -424,7 +393,7 @@ const endSession = Effect.fnUntraced(function* (
 ) {
   const client = signingClient(yield* HttpClient.HttpClient, secret);
 
-  const request = authorize(
+  const request = signRequest(
     HttpClientRequest.delete(source).pipe(
       HttpClientRequest.setHeaders({
         "mcp-session-id": session.sessionId ?? "",
@@ -434,6 +403,7 @@ const endSession = Effect.fnUntraced(function* (
       }),
     ),
     secret,
+    undefined,
   );
 
   const response = yield* client
@@ -564,9 +534,6 @@ export const listUpstreamTools = (
   );
 
 // --- tool calls ------------------------------------------------------------------------------------------------------
-
-/** How long one call of an upstream tool (every request of it) may take: as long as Claude's clients wait for one. */
-export const TOOL_CALL_TIMEOUT: Duration.Input = "240 seconds";
 
 /**
  * What the part keeps of an upstream between calls (ADR 0038, at most seven days): the revision it speaks and, for a

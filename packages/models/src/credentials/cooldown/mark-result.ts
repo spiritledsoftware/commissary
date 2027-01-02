@@ -1189,8 +1189,6 @@ const applyQuotaFailure = (
     ) {
       next = priorModel.recoverAt;
       keptModelWindow = true;
-    } else if (model.quota.exceeded && model.quota.nextRecoverAt > next) {
-      next = model.quota.nextRecoverAt;
     }
   }
 

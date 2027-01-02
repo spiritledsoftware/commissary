@@ -76,39 +76,6 @@ export const resolveCodexKeyConfig = (
   return undefined;
 };
 
-/** `CodexAPIKeyModelIsCompat`: the config model whose name/alias equals the (suffix-stripped) model. */
-const configModelIsCompat = (
-  config: Config,
-  credential: CredentialSnapshot,
-  model: string,
-): boolean => {
-  if (credential.provider.trim().toLowerCase() !== "codex") return false;
-  const entry = resolveCodexKeyConfig(config, credential);
-
-  if (entry === undefined || entry.models.length === 0) return false;
-  const requested = model.trim();
-
-  if (requested === "") return false;
-  const stripped = parseSuffix(requested).modelName.trim();
-  const base = stripped === "" ? requested : stripped;
-
-  for (const candidate of entry.models) {
-    let name = candidate.name.trim();
-    let alias = (candidate.alias ?? "").trim();
-
-    if (name === "") name = alias;
-
-    if (alias === "") alias = name;
-
-    if (name === "") continue;
-
-    if (eq(name, requested) || eq(name, base) || eq(alias, requested) || eq(alias, base))
-      return candidate["is-compat"] === true;
-  }
-
-  return false;
-};
-
 /** The upstream model names configured on a provider-key credential's entry (an entry without a name uses its alias). */
 export const configuredUpstreamNames = (config: Config, credential: CredentialSnapshot): string[] =>
   (resolveCodexKeyConfig(config, credential)?.models ?? []).map((model) =>
@@ -117,7 +84,7 @@ export const configuredUpstreamNames = (config: Config, credential: CredentialSn
 
 /**
  * `resolveCodexModelIsCompat`: the resolved model info wins; without one the credential's config entry decides (a
- * non-empty `models` list is authoritative), then the generic provider-key capability lookup.
+ * non-empty `models` list is authoritative).
  */
 export const resolveCodexModelIsCompat = (
   config: Config,
@@ -142,14 +109,9 @@ export const resolveCodexModelIsCompat = (
       )
         return model["is-compat"] === true;
     }
-
-    return false;
   }
 
-  return (
-    configModelIsCompat(config, credential, baseModel) ||
-    configModelIsCompat(config, credential, request.model)
-  );
+  return false;
 };
 
 /** `resolveCodexModelIsCompat` of an attempt's request: the model it names, without its `(thinking)` suffix. */

@@ -29,13 +29,15 @@ const sessionOf = (env: ProxyEnv, { binding, id }: ProxyProps) =>
     : undefined;
 
 /** The answer to an Artifacts CLI call: a sandbox has no Artifacts. */
+const NO_ARTIFACTS_CLI = {
+  stdout: "",
+  stderr: "artifacts: not available in a Commissary sandbox\n",
+  exitCode: 1,
+};
+
 class NoArtifacts extends RpcTarget {
   cli() {
-    return {
-      stdout: "",
-      stderr: "artifacts: not available in a Commissary sandbox\n",
-      exitCode: 1,
-    };
+    return NO_ARTIFACTS_CLI;
   }
 }
 
@@ -55,7 +57,7 @@ export class WorkspaceServiceProxy extends WorkerEntrypoint<ProxyEnv, ProxyProps
   }
 
   artifactsCLI(): ReturnType<NoArtifacts["cli"]> {
-    return new NoArtifacts().cli();
+    return NO_ARTIFACTS_CLI;
   }
 }
 
