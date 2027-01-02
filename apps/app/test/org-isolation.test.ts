@@ -578,14 +578,12 @@ const STORES: ReadonlyArray<StoreCase> = [
 
   // The auth Worker's per-isolate standing cache: the first org is suspended and the others are not.
   storeCase("worker cache: standings", {
-    write: async (org, name, value) => {
+    write: async (org, _name, value) => {
       if (value === "suspended") {
         await registry.platform.setOrgSuspended(org.slug, true, Date.now());
         forgetStanding({ org: org.id });
       }
-
       // The read warms the cache for each org before its turn (`alwaysAnswers`).
-      void name;
     },
     read: async (org, name) =>
       await Effect.runPromise(

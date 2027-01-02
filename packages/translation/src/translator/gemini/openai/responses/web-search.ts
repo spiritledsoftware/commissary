@@ -494,10 +494,10 @@ const utf8Decoder = new TextDecoder();
 
 /** Rune (code point) count of a UTF-8 byte prefix; `utf8.RuneCount` counts each invalid byte as one rune. */
 const runeCount = (bytes: Uint8Array): number => {
+  const decoded = utf8Decoder.decode(bytes);
   let count = 0;
 
-  for (const _ of utf8Decoder.decode(bytes)) {
-    void _;
+  for (let i = 0; i < decoded.length; i += (decoded.codePointAt(i) ?? 0) > 0xffff ? 2 : 1) {
     count++;
   }
 

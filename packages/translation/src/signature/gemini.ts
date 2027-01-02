@@ -114,9 +114,11 @@ const isAsciiUuid = (bytes: Uint8Array): boolean => {
 
     if (i === 8 || i === 13 || i === 18 || i === 23) {
       if (b !== 0x2d) return false;
-    } else if (
-      !((b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66) || (b >= 0x41 && b <= 0x46))
-    ) {
+    } else if (!(
+      (b >= 0x30 && b <= 0x39) ||
+      (b >= 0x61 && b <= 0x66) ||
+      (b >= 0x41 && b <= 0x46)
+    )) {
       return false;
     }
   }
