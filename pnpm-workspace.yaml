@@ -9,12 +9,12 @@ packages:
 # Versions several packages share, named `catalog:` in their package.json so they cannot drift apart (two copies of
 # `effect` in one bundle break its services).
 catalog:
-  "@effect/vitest": 4.1.2
+  "@effect/vitest": 4.2.2
   "@types/js-yaml": 4.0.9
-  "@types/node": ^26.6.6
-  effect: 4.1.2
-  jose: ^6.2.15
-  js-yaml: 5.5.0
+  "@types/node": ^26.6.12
+  effect: 4.2.2
+  jose: ^6.3.1
+  js-yaml: 5.6.1
   # Pinned exactly: its version names the TypeScript release it ports (ADR 0046). Matches Vite+'s bundled tsrs.
   tsrs: 7.1.0
   # Vite+ (ADR 0049, ADR 0051). `vite` is Vite+'s core under Vite's name.
