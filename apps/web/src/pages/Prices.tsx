@@ -12,7 +12,9 @@ import type { PriceOverride } from "@commissary/contract/prices";
 import { priceOverridesAtom, savePriceAtom } from "../api/client.ts";
 import { kit, Problem } from "../components/Kit.tsx";
 import { failureMessage } from "../lib/failure.ts";
+import { focusFirstInvalid } from "../lib/focus.ts";
 import { formatRate } from "../lib/format.ts";
+import type { SaveNote } from "../lib/note.ts";
 import {
   draftFor,
   draftOf,
@@ -31,11 +33,6 @@ import { useAction } from "../lib/use-action.ts";
 import { usePageTitle } from "../lib/use-page-title.ts";
 import styles from "./Prices.module.css";
 
-/** What a save did, or why it failed, said under the table. */
-type Note =
-  | { readonly tone: "done"; readonly text: string }
-  | { readonly tone: "problem"; readonly text: string; readonly stale: boolean };
-
 const FIELDS: ReadonlyArray<{
   readonly field: PriceField;
   readonly label: string;
@@ -46,11 +43,6 @@ const FIELDS: ReadonlyArray<{
   { field: "cacheRead", label: "Cache read", hint: "Empty: the input price" },
   { field: "cacheWrite", label: "Cache write", hint: "Empty: the input price" },
 ];
-
-/** Focus the first field a failed submit marked (the marks render first). */
-const focusFirstInvalid = (form: HTMLFormElement) => {
-  requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
-};
 
 const PriceForm = ({
   initial,
@@ -111,7 +103,7 @@ const PriceForm = ({
         spellCheck={false}
         autoComplete="off"
         inputMode={options.numeric === true ? "decimal" : undefined}
-        {...(options.list === undefined ? {} : { list: options.list })}
+        list={options.list}
         value={draft[field]}
         aria-invalid={shown[field] !== undefined}
         aria-describedby={`${ids}-${field}-note`}
@@ -258,7 +250,7 @@ const Prices = ({
   const navigate = useNavigate({ from: "/usage/prices" });
   const save = useAction(savePriceAtom);
   const sorted = sortOverrides(overrides);
-  const [note, setNote] = useState<Note | undefined>(undefined);
+  const [note, setNote] = useState<SaveNote | undefined>(undefined);
 
   const [open, setOpen] = useState<Open | undefined>(() => {
     if (search.provider === undefined && search.model === undefined) return undefined;

@@ -15,14 +15,18 @@ export const asSentence = (message: string): string => {
   return /[.!?]$/.test(capitalised) ? capitalised : `${capitalised}.`;
 };
 
-/** The server's own error text (`conflict`, `unknown_auth_index`, ...), when it sent one. */
-export const serverError = (cause: Cause.Cause<unknown>): string | undefined => {
+/** The `ManagementError` a failure cause carries, when the server sent one. */
+const managementError = (cause: Cause.Cause<unknown>): ManagementError | undefined => {
   const failure = Cause.findErrorOption(cause);
 
   return Option.isSome(failure) && failure.value instanceof ManagementError
-    ? failure.value.error
+    ? failure.value
     : undefined;
 };
+
+/** The server's own error text (`conflict`, `unknown_auth_index`, ...), when it sent one. */
+export const serverError = (cause: Cause.Cause<unknown>): string | undefined =>
+  managementError(cause)?.error;
 
 /**
  * The server's own explanation of a failure, the config path it is about and, for YAML that does not parse, the
@@ -39,10 +43,10 @@ export interface ServerDetail {
 
 /** The server's `message`, `path`, `line` and `column` (a refused setting says which and why), when it sent them. */
 export const serverDetail = (cause: Cause.Cause<unknown>): ServerDetail => {
-  const failure = Cause.findErrorOption(cause);
+  const failure = managementError(cause);
 
-  if (Option.isNone(failure) || !(failure.value instanceof ManagementError)) return {};
-  const { message, path, line, column, orgs } = failure.value;
+  if (failure === undefined) return {};
+  const { message, path, line, column, orgs } = failure;
 
   return {
     ...(message === undefined ? {} : { message }),
@@ -55,13 +59,11 @@ export const serverDetail = (cause: Cause.Cause<unknown>): ServerDetail => {
 
 /** What a failed call's cause tells the operator (a mutation's `Exit` carries one). */
 export const causeMessage = (cause: Cause.Cause<unknown>): string => {
-  const failure = Cause.findErrorOption(cause);
+  const failure = managementError(cause);
 
-  if (Option.isSome(failure) && failure.value instanceof ManagementError) {
-    return asSentence(failure.value.error);
-  }
-
-  return "The server did not answer. If your Access session expired, reload the page to sign in again.";
+  return failure === undefined
+    ? "The server did not answer. If your Access session expired, reload the page to sign in again."
+    : asSentence(failure.error);
 };
 
 export const failureMessage = <A, E>(result: AsyncResult.Failure<A, E>): string =>

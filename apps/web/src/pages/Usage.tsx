@@ -39,6 +39,7 @@ import {
   formatMoment,
   formatTokens,
 } from "../lib/format.ts";
+import type { Figure } from "../lib/usage-tools.ts";
 import type { HistoryBar } from "../lib/history.ts";
 import { providerName } from "../lib/providers.ts";
 import { canManageMembers } from "../lib/role.ts";
@@ -63,6 +64,7 @@ import {
 } from "../lib/usage.ts";
 import { toolkitIdOf, upstreamNameOf } from "../lib/tool-id.ts";
 import { usePageTitle } from "../lib/use-page-title.ts";
+import { Figures, message } from "./UsageParts.tsx";
 import { type ToolNames, ToolLog, ToolSummary, useToolkitNames } from "./UsageTools.tsx";
 import styles from "./Usage.module.css";
 
@@ -183,26 +185,6 @@ const useUsageSearch = () => {
 
 // ---------------------------------------------------------------------------------------------------------------
 // Totals and chart
-
-/** A label, its figure, and whether the figure is bad news (red). */
-type Figure = readonly [string, string, boolean?];
-
-const Figures = ({
-  figures,
-  className,
-}: {
-  readonly figures: ReadonlyArray<Figure>;
-  readonly className: string | undefined;
-}) => (
-  <dl className={className}>
-    {figures.map(([label, value, bad]) => (
-      <div key={label}>
-        <dt>{label}</dt>
-        <dd data-bad={bad === true}>{value}</dd>
-      </div>
-    ))}
-  </dl>
-);
 
 const Totals = ({ summary }: { readonly summary: UsageSummary }) => {
   const { totals } = summary;
@@ -653,15 +635,6 @@ const RecordRow = ({
     </>
   );
 };
-
-/** A log body holding one line: loading, a problem, or nothing to show. */
-const message = (content: React.ReactNode) => (
-  <tbody>
-    <tr className={styles["message"]}>
-      <td colSpan={6}>{content}</td>
-    </tr>
-  </tbody>
-);
 
 /** One page of the log as its own table body; the last page offers the next. */
 const LogPage = ({

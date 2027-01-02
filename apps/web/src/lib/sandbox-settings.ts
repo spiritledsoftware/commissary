@@ -5,12 +5,7 @@
 // every rule again; this keeps the panel from offering what would be refused. Pure: no DOM, tested in
 // test/sandbox-settings.test.ts.
 import type { SandboxNetwork, ToolkitView, UpdateToolkit } from "@commissary/contract/tools";
-import {
-  fieldsOfNetwork,
-  hostsProblem,
-  type NetworkFields,
-  networkOfFields,
-} from "./sandbox-network.ts";
+import { fieldsOfNetwork, type NetworkFields, networkOfFields } from "./sandbox-network.ts";
 
 /** A body built a field at a time. */
 type Writable<T> = { -readonly [K in keyof T]: T[K] };
@@ -51,10 +46,6 @@ export const draftOfToolkit = (
   ...fieldsOfNetwork(toolkit.network),
   computer: computerAvailable && toolkit.computer === true,
 });
-
-/** What is wrong with a draft, or `undefined`. */
-export const settingsProblem = (draft: SandboxSettingsDraft): string | undefined =>
-  hostsProblem(draft);
 
 /** A network as the server stores it: its hosts lowercased and without duplicates, presets only when there are any. */
 const comparable = (network: SandboxNetwork): string =>

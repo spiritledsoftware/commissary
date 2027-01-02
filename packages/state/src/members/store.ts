@@ -262,14 +262,16 @@ export class MemberStore {
 
     for (const statement of SCHEMA) sql.exec(statement);
 
-    // An org from before private credentials: `global` lets its members connect them (its Access traffic keeps
-    // working as it is), any other org leaves the choice to its org admins.
-    if (
-      !sql
+    const columns = new Set(
+      sql
         .exec<{ name: string }>("PRAGMA table_info(membership)")
         .toArray()
-        .some((column) => column.name === "private_credentials")
-    ) {
+        .map((column) => column.name),
+    );
+
+    // An org from before private credentials: `global` lets its members connect them (its Access traffic keeps
+    // working as it is), any other org leaves the choice to its org admins.
+    if (!columns.has("private_credentials")) {
       sql.exec("ALTER TABLE membership ADD COLUMN private_credentials INTEGER NOT NULL DEFAULT 0");
 
       if (org === GLOBAL_ORG) sql.exec("UPDATE membership SET private_credentials = 1");
@@ -277,23 +279,13 @@ export class MemberStore {
 
     // An org from before the private toolkits setting keeps serving what it served: private toolkits while it let
     // members hold private credentials.
-    if (
-      !sql
-        .exec<{ name: string }>("PRAGMA table_info(membership)")
-        .toArray()
-        .some((column) => column.name === "private_toolkits")
-    ) {
+    if (!columns.has("private_toolkits")) {
       sql.exec("ALTER TABLE membership ADD COLUMN private_toolkits INTEGER NOT NULL DEFAULT 0");
       sql.exec("UPDATE membership SET private_toolkits = private_credentials");
     }
 
     // The setting for private agents is gone with hosted agents: drop its column where an org still has it.
-    if (
-      sql
-        .exec<{ name: string }>("PRAGMA table_info(membership)")
-        .toArray()
-        .some((column) => column.name === "private_agents")
-    )
+    if (columns.has("private_agents"))
       sql.exec("ALTER TABLE membership DROP COLUMN private_agents");
 
     // Private credentials and toolkits start on for `global` and off for every other org.
@@ -490,7 +482,7 @@ export class MemberStore {
       return added;
     });
 
-    return this.#found(id);
+    return this.#written(this.member(id), "member");
   }
 
   /** Changes a member's role: org owners only, and an org with members keeps at least one owner. */
@@ -507,7 +499,7 @@ export class MemberStore {
 
     this.#sql.exec(`UPDATE members SET role = ? WHERE id = ?`, next, id);
 
-    return this.#found(id);
+    return this.#written(this.member(id), "member");
   }
 
   /** Removes a member (and their team memberships) at once: they lose access on their next request. */
@@ -609,7 +601,7 @@ export class MemberStore {
       this.#now(),
     );
 
-    return this.#foundTeam(id);
+    return this.#written(this.team(id), "team");
   }
 
   renameTeam(id: string, name: string): MemberResult<TeamRecord> {
@@ -630,7 +622,7 @@ export class MemberStore {
       id,
     );
 
-    return this.#foundTeam(id);
+    return this.#written(this.team(id), "team");
   }
 
   deleteTeam(id: string): MemberResult<true> {
@@ -656,7 +648,7 @@ export class MemberStore {
       memberId,
     );
 
-    return this.#foundTeam(teamId);
+    return this.#written(this.team(teamId), "team");
   }
 
   removeTeamMember(teamId: string, memberId: string): MemberResult<TeamRecord> {
@@ -668,7 +660,7 @@ export class MemberStore {
       memberId,
     );
 
-    return this.#foundTeam(teamId);
+    return this.#written(this.team(teamId), "team");
   }
 
   /** The member ids of a team (usage filters); `undefined` for an unknown team. */
@@ -826,7 +818,6 @@ export class MemberStore {
     return row;
   }
 
-  /** Bumps the counter of changes the registry's index has to catch up with. */
   #removed(principal: string): boolean {
     return (
       this.#count(`SELECT COUNT(*) AS n FROM removed_principals WHERE principal = ?`, principal) > 0
@@ -845,6 +836,7 @@ export class MemberStore {
     this.#sql.exec(`DELETE FROM removed_principals WHERE principal = ?`, principal);
   }
 
+  /** Bumps the counter of changes the registry's index has to catch up with. */
   #changed(): void {
     this.#sql.exec(`UPDATE membership SET counter = counter + 1 WHERE id = 1`);
   }
@@ -958,27 +950,19 @@ export class MemberStore {
       : refuse("owner_required", MESSAGES.ownerRequired);
   }
 
-  #found(id: string): MemberResult<MemberRecord> {
-    const member = this.member(id);
+  /** An entity just written must exist; a missing row is a storage invariant break. */
+  #written<A>(value: A | undefined, name: string): MemberResult<A> {
+    if (value === undefined) throw new Error(`the ${name} just written is missing`);
 
-    if (member === undefined) throw new Error("the member just written is missing");
-
-    return ok(member);
-  }
-
-  #foundTeam(id: string): MemberResult<TeamRecord> {
-    const team = this.team(id);
-
-    if (team === undefined) throw new Error("the team just written is missing");
-
-    return ok(team);
+    return ok(value);
   }
 
   #foundToken(clientId: string): MemberResult<ServiceTokenRecord> {
     const token = this.#token(clientId);
 
-    if (token === undefined) throw new Error("the service token just written is missing");
-
-    return ok(this.#tokenRecord(token));
+    return this.#written(
+      token === undefined ? undefined : this.#tokenRecord(token),
+      "service token",
+    );
   }
 }

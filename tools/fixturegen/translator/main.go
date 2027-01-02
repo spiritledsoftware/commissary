@@ -87,7 +87,7 @@ func compactJSON(raw []byte) []byte {
 	return buf.Bytes()
 }
 
-func run(registry *sdktranslator.Registry, c corpusCase) (fixtureCase, error) {
+func run(registry *sdktranslator.Registry, c corpusCase) fixtureCase {
 	ctx := context.Background()
 	if c.Alt != nil {
 		ctx = context.WithValue(ctx, "alt", *c.Alt)
@@ -151,7 +151,7 @@ func run(registry *sdktranslator.Registry, c corpusCase) (fixtureCase, error) {
 		result := string(registry.TranslateTokenCount(ctx, to, from, *c.TokenCount, []byte(c.TokenCountUsage)))
 		out.TokenCountOutput = &result
 	}
-	return out, nil
+	return out
 }
 
 func main() {
@@ -189,11 +189,7 @@ func main() {
 				fmt.Fprintf(os.Stderr, "%s: case without name/from/to\n", file)
 				os.Exit(1)
 			}
-			fixture, errRun := run(registry, c)
-			if errRun != nil {
-				fmt.Fprintf(os.Stderr, "%s: %s: %v\n", file, c.Name, errRun)
-				os.Exit(1)
-			}
+			fixture := run(registry, c)
 			if c.Executor != nil {
 				executorFixtures = append(executorFixtures, fixture)
 			} else {

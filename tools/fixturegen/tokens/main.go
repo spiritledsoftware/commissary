@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor"
@@ -210,7 +211,7 @@ func executorScenarios() []executorCase {
 	var cases []executorCase
 	add := func(provider string, exec counter, auth *cliproxyauth.Auth, models []string, sources []string) {
 		for _, group := range sourcePayloads() {
-			if !contains(sources, group.source) {
+			if !slices.Contains(sources, group.source) {
 				continue
 			}
 			for _, model := range models {
@@ -240,13 +241,4 @@ func executorScenarios() []executorCase {
 	claudeAuth := &cliproxyauth.Auth{Provider: "claude", Attributes: map[string]string{"api_key": "fixture-key", "base_url": "https://gateway.example.com"}}
 	add("claude", executor.NewClaudeExecutor(cfg), claudeAuth, []string{"claude-sonnet-4"}, []string{"claude", "openai", "openai-response"})
 	return cases
-}
-
-func contains(items []string, item string) bool {
-	for _, candidate := range items {
-		if candidate == item {
-			return true
-		}
-	}
-	return false
 }

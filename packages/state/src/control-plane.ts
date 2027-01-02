@@ -601,7 +601,7 @@ export class OrgControlPlane<P extends ControlPlaneParts> extends DurableObject<
 
     return this.#apiKeys.list(memberId, now).map((key) => ({
       ...key,
-      ...(emails.has(key.memberId) ? { memberEmail: emails.get(key.memberId) } : {}),
+      memberEmail: emails.get(key.memberId),
     }));
   }
 

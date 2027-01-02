@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/thinking"
@@ -28,24 +29,23 @@ func buildApplierCases() []applierCase {
 		models []string
 		bodies []string
 	}
-	catalogOr := func(ids ...string) []string { return ids }
 	specs := []applierSpec{
-		{"claude", catalogOr("", "user-defined", "nothink", "claude-manual", "claude-adaptive", "adaptive-only", "catalog:claude-opus-4-6"), []string{
+		{"claude", []string{"", "user-defined", "nothink", "claude-manual", "claude-adaptive", "adaptive-only", "catalog:claude-opus-4-6"}, []string{
 			`{}`, `{"max_tokens":4096,"thinking":{"type":"enabled","budget_tokens":2000,"display":"summarized"},"output_config":{"effort":"high","other":1}}`, `{"max_tokens":1000}`, `{"a":`}},
-		{"openai", catalogOr("", "user-defined", "nothink", "level", "level-none", "level-xhigh", "budget-zero"), []string{
+		{"openai", []string{"", "user-defined", "nothink", "level", "level-none", "level-xhigh", "budget-zero"}, []string{
 			`{}`, `{"reasoning_effort":"low","messages":[]}`, `{"a":`}},
-		{"codex", catalogOr("", "user-defined", "nothink", "level", "level-none", "level-xhigh", "budget-zero"), []string{
+		{"codex", []string{"", "user-defined", "nothink", "level", "level-none", "level-xhigh", "budget-zero"}, []string{
 			`{}`, `{"reasoning":{"effort":"low","summary":"auto"},"input":[]}`, `{"a":`}},
-		{"xai", catalogOr("", "level", "level-none", "catalog:grok-4.3", "catalog:grok-build-0.1"), []string{`{}`, `{"reasoning":{"effort":"low"}}`}},
-		{"gemini", catalogOr("", "user-defined", "nothink", "budget-zero", "gemini-level", "hybrid", "catalog:gemini-2.5-flash"), []string{
+		{"xai", []string{"", "level", "level-none", "catalog:grok-4.3", "catalog:grok-build-0.1"}, []string{`{}`, `{"reasoning":{"effort":"low"}}`}},
+		{"gemini", []string{"", "user-defined", "nothink", "budget-zero", "gemini-level", "hybrid", "catalog:gemini-2.5-flash"}, []string{
 			`{}`, `{"generationConfig":{"thinkingConfig":{"thinkingLevel":"low","thinking_budget":5,"includeThoughts":true}}}`,
 			`{"generationConfig":{"thinkingConfig":{"thinkingBudget":9,"include_thoughts":false}}}`, `{"a":`}},
-		{"antigravity", catalogOr("", "user-defined", "nothink", "hybrid", "antigravity-claude", "claude-manual", "catalog:claude-opus-4-6-thinking", "catalog:gemini-3-flash"), []string{
+		{"antigravity", []string{"", "user-defined", "nothink", "hybrid", "antigravity-claude", "claude-manual", "catalog:claude-opus-4-6-thinking", "catalog:gemini-3-flash"}, []string{
 			`{}`, `{"request":{"generationConfig":{"maxOutputTokens":500,"thinkingConfig":{"thinkingLevel":"low","thinking_budget":5,"includeThoughts":true}}}}`,
 			`{"request":{"generationConfig":{"maxOutputTokens":2000,"thinkingConfig":{"thinkingBudget":9,"include_thoughts":false}}}}`}},
-		{"kimi", catalogOr("", "user-defined", "nothink", "kimi-level", "kimi-nozero", "catalog:kimi-k2.8"), []string{
+		{"kimi", []string{"", "user-defined", "nothink", "kimi-level", "kimi-nozero", "catalog:kimi-k2.8"}, []string{
 			`{}`, `{"reasoning_effort":"high","thinking":{"type":"enabled","keep":"all","effort":"low"}}`, `{"a":`}},
-		{"interactions", catalogOr("", "user-defined", "nothink", "level", "level-subset", "hybrid", "catalog:gemini-3-flash-preview"), []string{
+		{"interactions", []string{"", "user-defined", "nothink", "level", "level-subset", "hybrid", "catalog:gemini-3-flash-preview"}, []string{
 			`{}`, `{"generation_config":{"thinking_level":"low","thinking_summaries":"none","thinking_config":{"include_thoughts":true}},"generationConfig":{"thinkingBudget":1}}`,
 			`{"generation_config":{"thinkingConfig":{"includeThoughts":false}}}`}},
 	}
@@ -89,5 +89,5 @@ func buildApplierCases() []applierCase {
 
 // encodeFull is the lossless "mode|budget|level" form (appliers receive unvalidated configs).
 func encodeFull(c thinking.ThinkingConfig) string {
-	return c.Mode.String() + "|" + itoa(c.Budget) + "|" + string(c.Level)
+	return c.Mode.String() + "|" + strconv.Itoa(c.Budget) + "|" + string(c.Level)
 }

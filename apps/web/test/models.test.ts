@@ -181,7 +181,7 @@ describe("saveRuleChange", () => {
         );
 
         expect(yield* saveRuleChange(change, base, fake.io)).toBe("saved");
-        expect(fake.writes.map(([write, revision]) => [write, revision])).toEqual([
+        expect(fake.writes).toEqual([
           [{ kind: "put-aliases", channel: "claude", body: [opus, sonnet] }, 5],
           [{ kind: "put-aliases", channel: "claude", body: [opus, other, sonnet] }, 9],
         ]);

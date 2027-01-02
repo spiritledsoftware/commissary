@@ -17,13 +17,13 @@ export interface Range {
   readonly bars: number;
 }
 
+export const DEFAULT_RANGE: Range = { id: "day", label: "24 hours", bar: "hour", bars: 24 };
+
 export const RANGES: ReadonlyArray<Range> = [
-  { id: "day", label: "24 hours", bar: "hour", bars: 24 },
+  DEFAULT_RANGE,
   { id: "week", label: "7 days", bar: "day", bars: 7 },
   { id: "month", label: "30 days", bar: "day", bars: 30 },
 ];
-
-export const DEFAULT_RANGE: Range = { id: "day", label: "24 hours", bar: "hour", bars: 24 };
 
 export const rangeOf = (id: string | undefined): Range =>
   RANGES.find((range) => range.id === id) ?? DEFAULT_RANGE;
@@ -151,8 +151,16 @@ export interface Breakdown {
   readonly adminOnly: boolean;
 }
 
+export const DEFAULT_BREAKDOWN: Breakdown = {
+  id: "model",
+  label: "Model",
+  noun: "Model",
+  filter: "model",
+  adminOnly: false,
+};
+
 export const BREAKDOWNS: ReadonlyArray<Breakdown> = [
-  { id: "model", label: "Model", noun: "Model", filter: "model", adminOnly: false },
+  DEFAULT_BREAKDOWN,
   { id: "auth", label: "Account", noun: "Account", filter: "account", adminOnly: true },
   { id: "provider", label: "Provider", noun: "Provider", filter: "provider", adminOnly: false },
   { id: "member", label: "Member", noun: "Member", filter: "member", adminOnly: true },
@@ -180,14 +188,6 @@ export const breakdownsFor = (
   (area === "tools" ? TOOL_BREAKDOWNS : BREAKDOWNS).filter(
     (breakdown) => admin || !breakdown.adminOnly,
   );
-
-export const DEFAULT_BREAKDOWN: Breakdown = {
-  id: "model",
-  label: "Model",
-  noun: "Model",
-  filter: "model",
-  adminOnly: false,
-};
 
 /** The breakdown an address names, among those on offer (every one unless `offered` narrows them), else the first. */
 export const breakdownOf = (

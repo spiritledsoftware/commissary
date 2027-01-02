@@ -33,8 +33,8 @@ import {
   type SandboxSettingsDraft,
   settingsBody,
   settingsChanged,
-  settingsProblem,
 } from "../lib/sandbox-settings.ts";
+import { hostsProblem } from "../lib/sandbox-network.ts";
 import {
   emptySessionsText,
   endConfirmText,
@@ -72,7 +72,7 @@ export const SandboxSettings = ({
 
   const [problem, setProblem] = useState<string | undefined>(undefined);
   const [saved, setSaved] = useState(false);
-  const invalid = settingsProblem(draft);
+  const invalid = hostsProblem(draft);
   const changed = settingsChanged(toolkit, draft, computerAvailable);
 
   const edit = (next: SandboxSettingsDraft) => {

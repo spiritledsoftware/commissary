@@ -22,7 +22,6 @@ import {
   type AccessChange,
   createProfile,
   type DeleteTarget,
-  deleteProfile,
   type ProfileDraft,
   type ProfileIo,
   saveAccess,
@@ -471,6 +470,15 @@ export const probeKeyAtom = Atom.family((authIndex: string) =>
   ),
 );
 
+/** Transport and decoding failures become defects, as in the generated mutations, so the failure is a `ManagementError` or none. */
+const dieOnClientError = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  effect.pipe(
+    Effect.catchIf(
+      (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
+      Effect.die,
+    ),
+  );
+
 /**
  * A write refused with 409 `conflict` means the view it was made from is stale: refetch every query tagged with
  * `keys` (the mutations invalidate only on success).
@@ -537,12 +545,7 @@ export const saveRuleAtom = Atom.family((_key: string) =>
           saveRuleChange(input.change, input.base, { read: client.routing.models(), write }),
           ROUTING,
         ).pipe(reloadOnConflict(ROUTING));
-      }).pipe(
-        Effect.catchIf(
-          (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-          Effect.die,
-        ),
-      ),
+      }).pipe(dieOnClientError),
   ),
 );
 
@@ -597,12 +600,7 @@ export const savePriceAtom = ManagementClient.runtime.fn((write: PriceWrite) =>
     };
 
     return yield* Reactivity.mutation(call(), PRICES).pipe(reloadOnConflict(PRICES));
-  }).pipe(
-    Effect.catchIf(
-      (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-      Effect.die,
-    ),
-  ),
+  }).pipe(dieOnClientError),
 );
 
 /** The Grants pages refetch after a mutation tagged with this key. */
@@ -661,12 +659,7 @@ export const saveGrantAtom = ManagementClient.runtime.fn((write: GrantWrite) =>
     };
 
     return yield* Reactivity.mutation(call(), GRANTS).pipe(reloadOnConflict(GRANTS));
-  }).pipe(
-    Effect.catchIf(
-      (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-      Effect.die,
-    ),
-  ),
+  }).pipe(dieOnClientError),
 );
 
 /** The Single sign-on page refetches after a mutation tagged with this key. */
@@ -723,12 +716,7 @@ export const saveSettingsAtom = Atom.family((_section: string) =>
       return yield* Reactivity.mutation(saveDraft(input.edits, input.base, io), SETTINGS).pipe(
         reloadOnConflict(SETTINGS),
       );
-    }).pipe(
-      Effect.catchIf(
-        (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-        Effect.die,
-      ),
-    ),
+    }).pipe(dieOnClientError),
   ),
 );
 
@@ -913,12 +901,7 @@ export const saveToolGrantAtom = ManagementClient.runtime.fn((write: ToolGrantWr
     return yield* Reactivity.mutation(call(), [...GRANTS, ...TOOLKITS]).pipe(
       reloadOnConflict([...GRANTS, ...TOOLKITS]),
     );
-  }).pipe(
-    Effect.catchIf(
-      (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-      Effect.die,
-    ),
-  ),
+  }).pipe(dieOnClientError),
 );
 
 /** How many services a page of the toolkit catalog holds. */
@@ -1035,13 +1018,7 @@ export const createBrowserProfileAtom = ManagementClient.runtime.fn((draft: Prof
     const client = yield* ManagementClient;
 
     return yield* createProfile(draft, profileIo(client));
-  }).pipe(
-    Effect.catchIf(
-      (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-      Effect.die,
-    ),
-    Effect.ensuring(Reactivity.invalidate(BROWSER_PROFILES)),
-  ),
+  }).pipe(dieOnClientError, Effect.ensuring(Reactivity.invalidate(BROWSER_PROFILES))),
 );
 
 /** Changes who may use a shared profile (`saveAccess`); the lists refetch after any outcome. */
@@ -1051,26 +1028,14 @@ export const saveBrowserProfileAccessAtom = ManagementClient.runtime.fn(
       const client = yield* ManagementClient;
 
       return yield* saveAccess(input.profile, input.change, profileIo(client));
-    }).pipe(
-      Effect.catchIf(
-        (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-        Effect.die,
-      ),
-      Effect.ensuring(Reactivity.invalidate(BROWSER_PROFILES)),
-    ),
+    }).pipe(dieOnClientError, Effect.ensuring(Reactivity.invalidate(BROWSER_PROFILES))),
 );
 
-/** Deletes a profile with its grants at the revision its row was read at (`deleteProfile`); the lists refetch after any outcome. */
+/** Deletes a profile with its grants at the revision its row was read at; the lists refetch after any outcome. */
 export const deleteBrowserProfileAtom = ManagementClient.runtime.fn((target: DeleteTarget) =>
   Effect.gen(function* () {
     const client = yield* ManagementClient;
 
-    return yield* deleteProfile(target, profileIo(client));
-  }).pipe(
-    Effect.catchIf(
-      (error) => Schema.isSchemaError(error) || HttpClientError.isHttpClientError(error),
-      Effect.die,
-    ),
-    Effect.ensuring(Reactivity.invalidate(BROWSER_PROFILES)),
-  ),
+    return yield* profileIo(client).remove(target.id, target.revision);
+  }).pipe(dieOnClientError, Effect.ensuring(Reactivity.invalidate(BROWSER_PROFILES))),
 );

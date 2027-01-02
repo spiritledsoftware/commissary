@@ -1,6 +1,10 @@
 // The sign-in page's pure helpers (Commissary Cloud, ADR 0026): where to go after signing in and what a failed attempt
 // says. Pure: no DOM, tested in test/sign-in.test.ts.
+import { Schema } from "effect";
 import { SIGN_IN_PAGE_PATH, type SignInProvider } from "@commissary/contract/sign-in";
+
+/** The address a sign-in attempt redirects to, decoded from the auth host's answer. */
+export const decodeSignInStart = Schema.decodeUnknownOption(Schema.Struct({ url: Schema.String }));
 
 const hasControl = (text: string): boolean =>
   Array.from(text).some((character) => {

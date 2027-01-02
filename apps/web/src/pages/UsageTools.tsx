@@ -6,7 +6,7 @@
 import { useAtomRefresh, useAtomValue } from "@effect/atom-react";
 import { AsyncResult } from "effect/reactivity";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { type ReactNode, useState } from "react";
+import { useState } from "react";
 import type { UsageGroup, UsageRecord, UsageSummary } from "@commissary/contract/usage";
 import {
   nowAtom,
@@ -29,7 +29,6 @@ import {
   browserTimeText,
   computerTimeText,
   credentialText,
-  type Figure,
   outcomeFailed,
   hasBrowserTime,
   hasComputerTime,
@@ -42,6 +41,7 @@ import {
   toolDetails,
   toolHeadline,
 } from "../lib/usage-tools.ts";
+import { Figures, message } from "./UsageParts.tsx";
 import styles from "./Usage.module.css";
 
 /** How the page names what a record or a breakdown row holds: its toolkit, tool, member, key and so on. */
@@ -56,23 +56,6 @@ const useBrowserUsage = (): boolean => {
 
   return AsyncResult.isSuccess(me) && hasBrowser(me.value);
 };
-
-const Figures = ({
-  figures,
-  className,
-}: {
-  readonly figures: ReadonlyArray<Figure>;
-  readonly className: string | undefined;
-}) => (
-  <dl className={className}>
-    {figures.map(([label, value, bad]) => (
-      <div key={label}>
-        <dt>{label}</dt>
-        <dd data-bad={bad === true}>{value}</dd>
-      </div>
-    ))}
-  </dl>
-);
 
 const toolkitOf = (record: UsageRecord, names: ToolNames): string =>
   record.toolkit_id === undefined
@@ -411,14 +394,6 @@ const CallRow = ({
     </>
   );
 };
-
-const message = (content: ReactNode) => (
-  <tbody>
-    <tr className={styles["message"]}>
-      <td colSpan={6}>{content}</td>
-    </tr>
-  </tbody>
-);
 
 const LogPage = ({
   view,

@@ -8,7 +8,6 @@ import type { ToolkitView, UpdateToolkit } from "@commissary/contract/tools";
 import { TOOLKITS, updateToolkitAtom } from "../api/client.ts";
 import { kit, Problem, Section } from "../components/Kit.tsx";
 import {
-  currentPrice,
   priceBody,
   priceChanged,
   type PriceField,
@@ -64,9 +63,7 @@ export const ToolkitPrices = ({ toolkit }: { readonly toolkit: ToolkitView }) =>
   const update = useAction(updateToolkitAtom);
 
   const [values, setValues] = useState<Readonly<Record<string, string>>>(() =>
-    Object.fromEntries(
-      fields.map((field) => [field.field, priceText(currentPrice(toolkit, field.field))]),
-    ),
+    Object.fromEntries(fields.map((field) => [field.field, priceText(toolkit[field.field])])),
   );
 
   const [problem, setProblem] = useState<string | undefined>(undefined);

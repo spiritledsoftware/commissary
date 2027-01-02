@@ -4,6 +4,7 @@
 // test/toolkit-credentials.test.ts.
 import { Option, Schema } from "effect";
 import type { GrantSubject, ToolGrant } from "@commissary/contract/grants";
+import { sameSubject } from "./grants.ts";
 import {
   ConnectCredential,
   CredentialSettings,
@@ -616,9 +617,6 @@ export const withSettings = (
 // Who may use a shared credential (ADR 0038: no default tool grant)
 
 const EVERYONE: GrantSubject = { kind: "everyone" };
-
-const sameSubject = (a: GrantSubject, b: GrantSubject): boolean =>
-  a.kind === b.kind && (a.kind === "everyone" || (b.kind !== "everyone" && a.id === b.id));
 
 const grantsOn = (toolkitId: string, grants: ReadonlyArray<ToolGrant>) =>
   grants.filter((grant) => grant.toolkit === toolkitId);

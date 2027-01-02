@@ -72,7 +72,7 @@ import {
   toggle,
 } from "../lib/batch.ts";
 import { failureMessage } from "../lib/failure.ts";
-import { formatCount, formatDuration } from "../lib/format.ts";
+import { formatCount, formatDuration, plural } from "../lib/format.ts";
 import { providerName } from "../lib/providers.ts";
 import { checksQuota, windowLevel, windowPace } from "../lib/quota.ts";
 import { resetsBrief } from "../lib/reset-grants.ts";
@@ -98,9 +98,6 @@ const byProviderThenName = (a: Assessed, b: Assessed): number =>
 
 const fullName = (account: Assessed): string =>
   `${providerName(account.entry.provider)} · ${accountName(account.entry)}`;
-
-const plural = (count: number, one: string, many: string = `${one}s`): string =>
-  `${formatCount(count)} ${count === 1 ? one : many}`;
 
 // ---------------------------------------------------------------------------------------------------------------
 // Outcomes
@@ -460,12 +457,15 @@ const ConfirmDelete = ({
   accounts,
   busy,
   onConfirm,
+  onClosed,
 }: {
   readonly dialog: React.RefObject<HTMLDialogElement | null>;
   readonly accounts: ReadonlyArray<Assessed>;
   readonly busy: boolean;
   /** Runs the deletion; the dialog stays open, saying so, until it settles. */
   readonly onConfirm: () => Promise<void>;
+  /** Runs once the dialog has closed, so focus is not stolen by the closing modal. */
+  readonly onClosed: () => void;
 }) => {
   const titleId = useId();
   const named = accounts.slice(0, NAMED_IN_DIALOG);
@@ -480,6 +480,8 @@ const ConfirmDelete = ({
           event.preventDefault();
           await onConfirm();
           dialog.current?.close();
+          // The browser restores focus to the trigger as the dialog closes; move it once that has settled.
+          requestAnimationFrame(onClosed);
         }}
       >
         <h2 id={titleId} className={kit["dialogTitle"]}>
@@ -635,8 +637,8 @@ const SelectionBar = ({
         busy={busy !== undefined}
         onConfirm={async () => {
           await onAction("delete");
-          result.current?.focus();
         }}
+        onClosed={() => result.current?.focus()}
       />
     </div>
   );

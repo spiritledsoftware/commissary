@@ -14,7 +14,9 @@ import type { OAuthModelAliasWire, RoutingModels } from "@commissary/contract/ro
 import { routingModelsAtom, saveRuleAtom } from "../api/client.ts";
 import { kit, Problem } from "../components/Kit.tsx";
 import { failureMessage } from "../lib/failure.ts";
-import { formatCount } from "../lib/format.ts";
+import { focusFirstInvalid } from "../lib/focus.ts";
+import { formatCount, plural } from "../lib/format.ts";
+import type { SaveNote } from "../lib/note.ts";
 import {
   type AliasDraft,
   aliasEntry,
@@ -49,19 +51,6 @@ const KNOWN_CHANNELS = [
   "xai",
 ];
 
-const plural = (count: number, one: string, many = `${one}s`): string =>
-  `${formatCount(count)} ${count === 1 ? one : many}`;
-
-/** What a save did, or why it failed, said under the channel's rules. */
-type Note =
-  | { readonly tone: "done"; readonly text: string }
-  | { readonly tone: "problem"; readonly text: string; readonly stale: boolean };
-
-/** Focus the first field a failed submit marked (the marks render first). */
-const focusFirstInvalid = (form: HTMLFormElement) => {
-  requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
-};
-
 /** Focus the field behind `ref` once, when the form it belongs to opens. */
 const useFocusOnOpen = () => {
   const ref = useRef<HTMLInputElement>(null);
@@ -77,7 +66,7 @@ const useFocusOnOpen = () => {
 const useChannelSave = (channel: string, view: RoutingModels) => {
   const aliases = useAction(saveRuleAtom(`aliases:${channel}`));
   const excluded = useAction(saveRuleAtom(`excluded:${channel}`));
-  const [note, setNote] = useState<Note | undefined>(undefined);
+  const [note, setNote] = useState<SaveNote | undefined>(undefined);
 
   const save = async (change: RuleChange, done: string): Promise<boolean> => {
     setNote(undefined);
@@ -254,7 +243,7 @@ const Aliases = ({
   readonly adding: boolean;
   readonly onAdding: (adding: boolean) => void;
 }) => {
-  const [editing, setEditing] = useState<OAuthModelAliasWire | undefined>(undefined);
+  const [editing, setEditing] = useState<string | undefined>(undefined);
   const { channel } = rules;
 
   return (
@@ -274,7 +263,7 @@ const Aliases = ({
           </thead>
           <tbody>
             {rules.aliases.map((entry) =>
-              entry === editing ? (
+              entry.alias === editing ? (
                 <tr key={`${entry.alias}:edit`} className={styles["editRow"]}>
                   <td colSpan={4}>
                     <AliasForm
@@ -319,7 +308,7 @@ const Aliases = ({
                       className={styles["icon"]}
                       aria-label={`Edit the alias ${entry.alias}`}
                       title="Edit"
-                      onClick={() => setEditing(entry)}
+                      onClick={() => setEditing(entry.alias)}
                     >
                       <Pencil aria-hidden="true" size={16} strokeWidth={2.25} />
                     </button>

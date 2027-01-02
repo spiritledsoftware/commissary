@@ -342,6 +342,7 @@ export class SpendService {
     if (viewer.admin) return true;
 
     return (
+      viewer.member !== undefined &&
       limit.kind === "key" &&
       limit.source === "member" &&
       keys.get(limit.subject)?.memberId === viewer.member

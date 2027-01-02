@@ -15,6 +15,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/config"
 	"github.com/router-for-me/CLIProxyAPI/v8/internal/runtime/executor/helps"
@@ -61,14 +62,7 @@ const (
 )
 
 func models(entries ...string) string {
-	out := "["
-	for i, e := range entries {
-		if i > 0 {
-			out += ","
-		}
-		out += e
-	}
-	return out + "]"
+	return "[" + strings.Join(entries, ",") + "]"
 }
 
 func rule(modelsJSON, paramsJSON string) string {
@@ -80,14 +74,7 @@ func replaceRule(modelsJSON, targetJSON, replacementsJSON string) string {
 }
 
 func replaces(rules ...string) string {
-	out := `{"replace":[`
-	for i, r := range rules {
-		if i > 0 {
-			out += ","
-		}
-		out += r
-	}
-	return out + `]}`
+	return `{"replace":[` + strings.Join(rules, ",") + `]}`
 }
 
 var specs = []spec{

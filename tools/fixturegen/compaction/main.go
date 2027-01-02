@@ -151,11 +151,6 @@ func sealFixed(summary, model string, createdAt int64, nonce []byte) string {
 	return "cpa-ag-compact-v1:" + base64.RawURLEncoding.EncodeToString(gcm.Seal(append([]byte(nil), nonce...), nonce, plain, nil))
 }
 
-func jsonString(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
-}
-
 // ---- end-to-end scenarios -----------------------------------------------------------------------------------------
 
 type scenario struct {

@@ -10,8 +10,9 @@ import type { ToolGrant } from "@commissary/contract/grants";
 import type { ToolkitView } from "@commissary/contract/tools";
 import { saveToolGrantAtom, toolkitToolsAtom } from "../api/client.ts";
 import { kit, Problem } from "../components/Kit.tsx";
-import type { Directory } from "../lib/grants.ts";
-import { subjectLabel } from "../lib/grants.ts";
+import { focusFirstInvalid } from "../lib/focus.ts";
+import { type Directory, GRANT_SUBJECTS, subjectLabel } from "../lib/grants.ts";
+import type { SaveNote } from "../lib/note.ts";
 import {
   draftOfToolGrant,
   EMPTY_TOOL_GRANT_DRAFT,
@@ -36,23 +37,6 @@ import {
 import { upstreamNameOf } from "../lib/tool-id.ts";
 import { useAction } from "../lib/use-action.ts";
 import styles from "./Grants.module.css";
-
-type Note =
-  | { readonly tone: "done"; readonly text: string }
-  | { readonly tone: "problem"; readonly text: string; readonly stale: boolean };
-
-const SUBJECTS: ReadonlyArray<{
-  readonly kind: ToolGrantDraft["subjectKind"];
-  readonly label: string;
-}> = [
-  { kind: "member", label: "A member" },
-  { kind: "team", label: "A team" },
-  { kind: "everyone", label: "Everyone" },
-];
-
-const focusFirstInvalid = (form: HTMLFormElement) => {
-  requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
-};
 
 /** The checkbox list of a toolkit's tools a named selection is picked from. */
 const ToolPicker = ({
@@ -211,12 +195,13 @@ const ToolGrantForm = ({
               setDraft({
                 ...draft,
                 subjectKind:
-                  SUBJECTS.find((entry) => entry.kind === event.target.value)?.kind ?? "member",
+                  GRANT_SUBJECTS.find((entry) => entry.kind === event.target.value)?.kind ??
+                  "member",
                 subjectId: "",
               })
             }
           >
-            {SUBJECTS.map((entry) => (
+            {GRANT_SUBJECTS.map((entry) => (
               <option key={entry.kind} value={entry.kind}>
                 {entry.label}
               </option>
@@ -459,7 +444,7 @@ export const ToolGrants = ({
   const save = useAction(saveToolGrantAtom);
   const [view, setView] = useState<ToolGrantsView>("member");
   const [open, setOpen] = useState<Open | undefined>(undefined);
-  const [note, setNote] = useState<Note | undefined>(undefined);
+  const [note, setNote] = useState<SaveNote | undefined>(undefined);
   const groups = groupToolGrants(grants, view, directory, toolkits);
   const waiting = ungrantedToolkits(toolkits, grants);
 

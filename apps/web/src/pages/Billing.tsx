@@ -26,7 +26,6 @@ import {
   awaitingUpgrade,
   billReading,
   changesBilling,
-  formatDollars,
   ownerBillingProblem,
   parseBillingCap,
   PAYMENT_FAILED,
@@ -36,6 +35,7 @@ import {
   upgradeWaitEnds,
 } from "../lib/billing.ts";
 import { failureMessage } from "../lib/failure.ts";
+import { formatUsd } from "../lib/format.ts";
 import { planLabel } from "../lib/hosted.ts";
 import type { QuotaLevel } from "../lib/quota.ts";
 import { usePageTitle } from "../lib/use-page-title.ts";
@@ -347,6 +347,12 @@ const CapForm = ({ cap }: { readonly cap: number | null }) => {
   const ids = useId();
   const { note, settle, clear } = useNote();
   const [draft, setDraft] = useState(cap === null ? "" : String(cap));
+
+  // The form stays mounted as the cap updates, so its saved note survives; a cap changed elsewhere updates the draft.
+  useEffect(() => {
+    setDraft(cap === null ? "" : String(cap));
+  }, [cap]);
+
   const parsed = parseBillingCap(draft);
   const invalid = draft.trim() !== "" && parsed.kind === "invalid";
 
@@ -361,7 +367,7 @@ const CapForm = ({ cap }: { readonly cap: number | null }) => {
     settle(outcome, ({ billing_cap: saved }) =>
       saved === null
         ? "Removed the billing cap."
-        : `The billing cap is ${formatDollars(saved)} a month.`,
+        : `The billing cap is ${formatUsd(saved)} a month.`,
     );
   };
 
@@ -429,7 +435,7 @@ const CapSection = ({ view, owner }: { readonly view: BillingView; readonly owne
       <div className={styles["cap"]}>
         {bill === undefined ? (
           <p className={styles["capLine"]}>
-            {cap === null ? "No billing cap" : `${formatDollars(cap)} a month`}
+            {cap === null ? "No billing cap" : `${formatUsd(cap)} a month`}
             <span className={styles["secondary"]}>Applies on Pay as you go</span>
           </p>
         ) : (
@@ -460,7 +466,7 @@ const CapSection = ({ view, owner }: { readonly view: BillingView; readonly owne
             ? "Raise it, lower it or remove it at any time: the change applies to the next request."
             : "Only an org owner changes it."}
         </p>
-        {owner ? <CapForm key={String(cap)} cap={cap} /> : null}
+        {owner ? <CapForm cap={cap} /> : null}
       </div>
     </Section>
   );

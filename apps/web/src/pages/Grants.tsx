@@ -21,11 +21,13 @@ import {
 } from "../api/client.ts";
 import { kit, Problem } from "../components/Kit.tsx";
 import { failureMessage } from "../lib/failure.ts";
+import { focusFirstInvalid } from "../lib/focus.ts";
 import {
   EMPTY_GRANT_DRAFT,
   type Directory,
   draftOf,
   GRANT_PROVIDERS,
+  GRANT_SUBJECTS,
   type GrantDraft,
   type GrantErrors,
   grantBody,
@@ -41,15 +43,11 @@ import {
   subjectLabel,
   validateGrant,
 } from "../lib/grants.ts";
+import type { SaveNote } from "../lib/note.ts";
 import { useAction } from "../lib/use-action.ts";
 import { usePageTitle } from "../lib/use-page-title.ts";
 import { ToolGrants } from "./GrantsTools.tsx";
 import styles from "./Grants.module.css";
-
-/** What a save did, or why it failed, said under the list. */
-type Note =
-  | { readonly tone: "done"; readonly text: string }
-  | { readonly tone: "problem"; readonly text: string; readonly stale: boolean };
 
 /** The shared credentials a credential grant can name: the file names of the org's non-private auth files. */
 interface Account {
@@ -57,24 +55,11 @@ interface Account {
   readonly label: string;
 }
 
-const SUBJECTS: ReadonlyArray<{
-  readonly kind: GrantDraft["subjectKind"];
-  readonly label: string;
-}> = [
-  { kind: "member", label: "A member" },
-  { kind: "team", label: "A team" },
-  { kind: "everyone", label: "Everyone" },
-];
-
 const SCOPES: ReadonlyArray<{ readonly kind: GrantDraft["scopeKind"]; readonly label: string }> = [
   { kind: "all", label: "All shared credentials" },
   { kind: "provider", label: "Every account of a provider" },
   { kind: "credential", label: "One account" },
 ];
-
-const focusFirstInvalid = (form: HTMLFormElement) => {
-  requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus());
-};
 
 const GrantForm = ({
   initial,
@@ -139,12 +124,13 @@ const GrantForm = ({
               setDraft({
                 ...draft,
                 subjectKind:
-                  SUBJECTS.find((entry) => entry.kind === event.target.value)?.kind ?? "member",
+                  GRANT_SUBJECTS.find((entry) => entry.kind === event.target.value)?.kind ??
+                  "member",
                 subjectId: "",
               })
             }
           >
-            {SUBJECTS.map((entry) => (
+            {GRANT_SUBJECTS.map((entry) => (
               <option key={entry.kind} value={entry.kind}>
                 {entry.label}
               </option>
@@ -391,7 +377,7 @@ const Grants = ({
   const save = useAction(saveGrantAtom);
   const [view, setView] = useState<GrantsView>("member");
   const [open, setOpen] = useState<Open | undefined>(undefined);
-  const [note, setNote] = useState<Note | undefined>(undefined);
+  const [note, setNote] = useState<SaveNote | undefined>(undefined);
   const groups = groupGrants(grants, view, directory);
 
   const run = async (write: Parameters<typeof save.run>[0], done: string): Promise<boolean> => {
@@ -546,7 +532,15 @@ const ModelGrantsBody = () => {
   const members = useAtomValue(membersAtom);
   const teams = useAtomValue(teamsAtom);
   const credentials = useAtomValue(credentialsAtom);
-  const reload = useAtomRefresh(grantsAtom);
+  const refreshGrants = useAtomRefresh(grantsAtom);
+  const refreshMembers = useAtomRefresh(membersAtom);
+  const refreshTeams = useAtomRefresh(teamsAtom);
+
+  const reload = () => {
+    refreshGrants();
+    refreshMembers();
+    refreshTeams();
+  };
 
   if (AsyncResult.isFailure(grants))
     return <Problem onRetry={reload}>Could not load the grants. {failureMessage(grants)}</Problem>;
@@ -591,7 +585,17 @@ const ToolGrantsBody = () => {
   const toolkits = useAtomValue(toolkitsAtom);
   const members = useAtomValue(membersAtom);
   const teams = useAtomValue(teamsAtom);
-  const reload = useAtomRefresh(toolGrantsAtom);
+  const refreshGrants = useAtomRefresh(toolGrantsAtom);
+  const refreshToolkits = useAtomRefresh(toolkitsAtom);
+  const refreshMembers = useAtomRefresh(membersAtom);
+  const refreshTeams = useAtomRefresh(teamsAtom);
+
+  const reload = () => {
+    refreshGrants();
+    refreshToolkits();
+    refreshMembers();
+    refreshTeams();
+  };
 
   if (AsyncResult.isFailure(grants))
     return (
