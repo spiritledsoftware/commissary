@@ -1,5 +1,7 @@
 # models.dev coverage of Commissary's model catalog
 
+> **Historical snapshot.** This analysis predates ADR 0020 (the catalog now comes from models.dev, with bundled additions) and the `packages/` split: its `src/...` paths and catalog file names describe the old layout. The current registry is in `packages/models/src/registry/` (ADR 0020).
+
 Data: models.dev `api.json` (226 providers, 8,466 models, downloaded 2026-10-12). Catalog: `src/registry/catalog/*.json` (identical in the worktree and the main checkout). All counts below were computed with scripts over those files.
 
 ## 0. Shape of our catalog (what would be replaced)

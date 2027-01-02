@@ -32,8 +32,9 @@ Google on the panel's sign-in page), on a desktop browser, in English. Each hold
   with what is left of each (Limits; they may cap their own API keys, and org admins set every other limit and the
   org's calendar). Where the org lets members connect private credentials, they also get their own Accounts and
   Provider keys pages: they connect their own accounts and add their own keys, used only for their requests; org
-  admins see that each exists (provider, owner, label) and can disable or remove it, never how it is used. Every
-  other page is closed to them.
+  admins see that each exists (provider, owner, label) and can disable or remove it, never how it is used. They also
+  reach Tools (the toolkits they reach and their own), Approvals (the approvals they are approvers of) and, on
+  Commissary Cloud, the MCP consent page. Every other page is closed to them.
 
 Day to day Commissary is consumed by coding agents (pi, Claude Code, Codex) on the members' machines; the panel is where
 they go to check on it or change it.
@@ -41,7 +42,7 @@ they go to check on it or change it.
 ## Product Purpose
 
 Commissary: one service through which an org reaches models, tools and a browser (ADR 0029, ADR 0048). Its Models area, the part this panel mostly serves today, is a Cloudflare Workers fork of CLIProxyAPI that pools subscription accounts (Claude, Codex, xAI,
-Antigravity, Kimi, Meta, Devin, Vertex) and provider keys behind OpenAI-, Claude- and Gemini-compatible endpoints.
+Antigravity, Kimi, Meta, Devin, Vertex, GitHub Copilot) and provider keys behind OpenAI-, Claude- and Gemini-compatible endpoints.
 The panel answers "is Commissary healthy, what is it costing my accounts, and what needs my attention", and lets an
 org admin connect or re-authorize accounts, manage provider keys, shape model routing and edit settings. Success: a weekly
 glance shows the state in seconds; fixing a problem (expired account, exhausted quota, bad key) takes one obvious path.
@@ -70,8 +71,8 @@ compatibility is not a goal.
 - Tokens, API keys, provider keys and credential secrets never reach the browser. The panel offers no credential download, and
   provider usage endpoints are asked by the server (the quota check), not from the browser.
 - Not available on Workers and must not appear: plugins, file logs, the upstream's single management key (management
-  keys here are per org, issued by org admins), server host/port/TLS, outbound proxy URLs, the deprecated
-  `/v0/management`.
+  keys here are per org, issued by org admins), server host/port/TLS, outbound proxy URLs, the rest of the deprecated
+  `/v0/management` API (except the hub API's three routes, ADR 0052).
 - Every account and provider key is **shared** (the org's, managed by org admins) or **private** (one member's, used only for
   their requests; ADR 0023). The panel shows whose each is; org admins see another member's private credential as an
   existence-only row, and private traffic never appears in org-wide usage.

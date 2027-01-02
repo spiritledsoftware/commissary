@@ -3,7 +3,8 @@
 Cloudflare Access signs people in for the control panel and the management API (ADR 0022): it authenticates the caller
 (identity provider login or a service token), then forwards the request with a signed `Cf-Access-Jwt-Assertion` header
 that the Worker verifies. The Worker never sees their passwords. Clients of the client API (`/v1*`, `/openai/v1*`,
-`/backend-api/codex*`, the unprefixed aliases, and the MCP endpoint `/mcp` on the API host) are not behind Access: they
+`/backend-api/codex*`, `/muse-code*` (the Muse Code CLI relay), the unprefixed aliases, and the MCP endpoint `/mcp` on the
+API host) are not behind Access: they
 send an **API key** Commissary issued to a member, which the Worker checks itself (§4, "API keys" below,
 [CLIENTS.md](CLIENTS.md)). MCP clients may also sign in through Access instead, at the app host's `/mcp`, with Access's
 **Managed OAuth** ("MCP clients through Access" below, ADR 0045).
@@ -80,7 +81,8 @@ client that signs in through Access sends the token of the app host's applicatio
 (`cloudflared access token -app=https://<app host>`) in `cf-access-token` to the API host; the API Worker checks it
 against `ACCESS_AUD` itself. Without an API host, zone routes send the client API paths of the app host to the API
 Worker, and the bypass application (`infra/access.ts` `provisionClientApiBypass`) covers `/v1`, `/v1beta`,
-`/v1internal`, `/openai/v1`, `/backend-api/codex`, `/chat/completions`, `/completions`, `/responses` with their sub-paths, `/oauth/toolkits/client.json`, Commissary's Client ID Metadata Document for toolkits' OAuth sign-ins
+`/v1internal`, `/openai/v1`, `/backend-api/codex`, `/muse-code`, `/chat/completions`, `/completions`, `/responses` with their
+sub-paths, `/oauth/toolkits/client.json`, Commissary's Client ID Metadata Document for toolkits' OAuth sign-ins
 (#202), which an MCP server's authorization server fetches without signing in and which needs no key, and last
 `/v0/management`, the hub API (ADR 0052), whose callers send a management key and cannot pass Access. Access applies
 the most specific application to a request, so these paths reach the API Worker without a
@@ -104,11 +106,13 @@ Access, with no bypass application. Service token credentials:
   revocation are per client.
 
 **Bring your own application.** Set `ACCESS_AUD` to the AUD tag(s) of an Access application you manage yourself (dashboard
-or other tooling) and the deploy creates no Access resources; `ACCESS_ALLOW_*`/`ACCESS_SERVICE_TOKENS` must then be empty.
+or other tooling) and the deploy creates no Access resources; `ACCESS_ALLOW_EMAILS` and `ACCESS_ALLOW_EMAIL_DOMAINS` are
+then ignored, and `ACCESS_SERVICE_TOKENS`, `ACCESS_ALLOW_SERVICE_TOKEN_IDS` and the Managed OAuth settings must be unset
+(the deploy refuses them).
 The application must cover the Worker's whole hostname, with an Allow policy for people and a Service Auth policy for tokens
 (an Allow policy does not match service tokens). Set SameSite=Lax on its cookie yourself, turn on Managed OAuth for MCP
 clients ([DEPLOY.md](DEPLOY.md#your-own-access-application-and-mcp-clients)), and add the bypass application for the
-client API paths above (a self-hosted application on `<host>/v1`, `<host>/v1beta`, ...,
+client API paths above (a self-hosted application on `<host>/v1`, `<host>/v1beta`, ..., `<host>/muse-code`,
 `<host>/oauth/toolkits/client.json` and `<host>/v0/management`, with a Bypass policy that includes everyone; not
 `/mcp`); without it clients need Access in front of their API key, authorization servers cannot fetch the CIMD
 document, so toolkits' OAuth sign-ins fail at the servers that take one (give those toolkits an OAuth app), and
@@ -159,8 +163,9 @@ exists from the start with the slug `default` and holds everything the deploymen
 | Delete my account | `DELETE /v9/management/me` with `{"email": "<your email>"}`               |
 | The org itself    | `GET`/`PATCH`/`DELETE /v9/management/orgs/<slug>/org`, `.../export`       |
 
-A **platform admin** (`PLATFORM_ADMIN_*`) manages every org through these addresses and is the only one who may list, create and
-rename orgs: anyone else gets `403 {"error":"platform_admin_required"}`. An org the registry does not list answers `404` to a
+A **platform admin** (`PLATFORM_ADMIN_*`) manages every org through these addresses and is the only one who may list and
+rename orgs: anyone else gets `403 {"error":"platform_admin_required"}`. On Commissary Cloud any signed-in person may also
+create an org (up to `OWNED_ORG_LIMIT`), becoming its owner. An org the registry does not list answers `404` to a
 platform admin and `403` to anyone else. The unscoped addresses (`/v9/management/credentials`, `/accounts`, ...) keep working
 and mean `global`, so existing scripts and bookmarks are unchanged. `/` opens the panel of the only org the caller belongs to
 and asks which one to open when there are several (`/?choose` always asks, to create an org). A person's login and API keys
@@ -197,6 +202,8 @@ the Worker asks on every request: a removed member, or a member whose role was l
 | Create, rename and remove their own private browser profiles (`/browser-profiles`)               |         ✓         |     ✓     |              ✓               |       ✓        |
 | Create, rename and remove shared browser profiles; remove a member's private browser profile     |                   |     ✓     |              ✓               |       ✓        |
 | Read, add, edit and remove browser profile grants (`/grants/profiles`)                           |                   |     ✓     |              ✓               |       ✓        |
+| See their own open browser sessions, their Live View and end them (`/browser-sessions`, #216)    |         ✓         |     ✓     |              ✓               |       ✓        |
+| See and end other members' open browser sessions (`/browser-sessions`; not watch them, #216)     |                   |     ✓     |              ✓               |       ✓        |
 | See their own open sandbox sessions and end them (`/sandbox-sessions`, #225)                     |         ✓         |     ✓     |              ✓               |       ✓        |
 | See and end other members' open sandbox sessions (`/sandbox-sessions`, #225)                     |                   |     ✓     |              ✓               |       ✓        |
 | Read the Spend limits that bind them and limit their own API keys (`/spend`, `/spend/limits`)    |         ✓         |     ✓     |              ✓               |       ✓        |
@@ -257,8 +264,8 @@ the Worker asks on every request: a removed member, or a member whose role was l
   `/membership` is the org setting: on for `global` and for a new org only when `POST /orgs` asks; turning it off disables
   every private credential of the org (kept, not deleted) and refuses new ones (`403`) until it is turned on again. Everything
   that existed before is shared.
-- **Toolkits** (`/toolkits`, #196, #203, #205): a toolkit built from a remote MCP server, an OpenAPI document or a
-  Google Discovery document belongs to the org (managed by org admins, its credentials shared) or to one member (private, their own credentials). Every member reads the org's toolkits and
+- **Toolkits** (`/toolkits`, #196, #203, #205): a toolkit built from a remote MCP server, an OpenAPI document, a GraphQL
+  endpoint or a Google Discovery document belongs to the org (managed by org admins, its credentials shared) or to one member (private, their own credentials). Every member reads the org's toolkits and
   their tools, and may refresh an org toolkit's tool list when it has no shared credential; adding, editing and removing
   an org toolkit, its shared credentials and its tool overrides are for org admins (`403 forbidden`). A private toolkit is
   its owner's: an org admin sees that it exists and may remove it, and reaches nothing else about it (`404`); a private
@@ -273,7 +280,7 @@ the Worker asks on every request: a removed member, or a member whose role was l
   masked (names kept, a parameter without a value masked whole) and its host and path as they are; org admins and the org
   export see the whole URL, so a key goes in a credential (sealed; a `query` one for the query), never in the source's path
   or query. An org toolkit that stops accepting shared or private credentials keeps the ones connected, inactive, until it
-  accepts them again. An OpenAPI toolkit's base URL is masked for a plain member as its source is; its (or a Discovery
+  accepts them again. An OpenAPI toolkit's base URL is masked for a plain member as its source is; its (or a Discovery or GraphQL
   toolkit's) uploaded document (`GET` and `PUT /toolkits/:id/document`) is its managers' alone: an org admin's for an
   org toolkit (`403 forbidden` for a member, who sees its tools), its owner's for a private one. The org export says a toolkit is built
   from an uploaded document (`uploaded: true`) without holding it.
@@ -381,7 +388,8 @@ one host): `GET /v0/management/auth-files`, `POST /v0/management/api-call` and `
 - On Commissary Cloud the org and the issuer must be in good standing, and hub requests count against the org's plan
   request-rate ceiling, like the client API's.
 - `api-call` relays seven fixed provider calls only, with headers and bodies Commissary builds, and redacts the token
-  from the answer; tokens never leave the Workers (§4 "Management API security").
+  from the answer; tokens are sent only to the provider's fixed endpoint, never to the caller or a caller-chosen
+  destination (§4 "Management API security").
 - It answers no CORS headers and no preflight; a foreign `Origin` answers `403 Cross-site request rejected`, and writes
   must be JSON.
 
@@ -403,24 +411,28 @@ of `PLATFORM_ADMIN_EMAILS` later ends its platform admin rights but not its `glo
 on the Members page (`DELETE /members/<id>`).
 
 `ACCESS_DEV_BYPASS` only applies to requests whose host is `localhost`, `127.0.0.1` or `[::1]`, and is refused (with a logged
-warning) whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is set: a Worker wired to Access never skips it.
+warning) whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is set, or the deployment is Commissary Cloud
+(`COMMISSARY_MODE=cloud`): a deployed stage never skips authentication.
 
-`AUTH_INDEX_KEY` is the one secret binding: 32 random bytes each stage mints on its first deploy and keeps in the Alchemy
-state, so there is nothing to set (management security below, [DEPLOY.md](DEPLOY.md) "Operations"). Like the dev bypass,
-a Worker with `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` set refuses the fixed `alchemy dev` key and any key shorter than 64
-characters; a missing key is refused everywhere.
+`AUTH_INDEX_KEY` is one of the deploy-minted secret bindings (with `SECRETS_KEY` and `SECRETS_KEY_PREVIOUS`): 32 random
+bytes each stage mints on its first deploy and keeps in the Alchemy state, so there is nothing to set (management
+security below, [DEPLOY.md](DEPLOY.md) "Operations"). Like the dev bypass, a deployed stage (a Worker with
+`ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` set, or `COMMISSARY_MODE=cloud`) refuses the fixed `alchemy dev` key and any key
+shorter than 64 characters; a missing key is refused everywhere.
 
 ## 4. How the Worker validates requests
 
 1. The path is classified (`apps/app/src/management/zones.ts`): `/v1*` (incl. `/v1beta`, `/v1internal`), `/openai/v1*`,
-   `/backend-api/codex*`, the unprefixed aliases `/chat/completions`, `/completions`, `/responses`, the MCP endpoint
-   `/mcp` and toolkits' CIMD document `/oauth/toolkits/client.json`
+   `/backend-api/codex*`, `/muse-code*` (the Muse Code CLI relay), the unprefixed aliases `/chat/completions`,
+   `/completions`, `/responses`, the MCP endpoint `/mcp` and toolkits' CIMD document `/oauth/toolkits/client.json`
    are the client API and need a principal, all but the CIMD document, which the API Worker serves to anyone (the app
    Worker answers them `404`, naming the API Worker's address, except the MCP endpoint `/mcp` itself on a
    self-hosted Commissary, which it serves behind Access: below);
    `/v9/management*` (also `/v9/management/orgs/<slug>/...`), the
-   control panel (`/`, `/accounts`, `/keys`, `/models`, `/usage`, `/members`, `/api-keys`, `/limits`, `/settings` with
-   their sub-paths, the same pages under `/o/<slug>/`, `/assets/*`) and `/management.html` (the upstream panel's old
+   control panel (`/`, the `PANEL_SECTIONS` of `apps/app/src/management/zones.ts` — `accounts`, `keys`, `models`,
+   `usage`, `settings`, `members`, `grants`, `my-models`, `my-tools`, `api-keys`, `limits`, `management-keys`, `people`,
+   `approvals`, `tools`, `billing`, `authorize` — with their sub-paths, the same pages under `/o/<slug>/`, `/assets/*`)
+   and `/management.html` (the upstream panel's old
    address, a redirect to `/`) form the management zone; everything else (`/healthz`, the OAuth browser callbacks
    `/anthropic/callback`, `/codex/callback`, `/antigravity/callback`, `/callback`, `/devin/callback`) is public to the
    Worker. Toolkits' OAuth callback `/oauth/toolkits/callback` (#202) is neither: the gate signs its caller in as a
@@ -466,15 +478,15 @@ by hand) are rejected.
 Browsers attach the Access session cookie automatically, so without further checks a page on another site could drive an
 admin's session. Before authentication the gate (`packages/auth/src/csrf.ts`) refuses, with 403 `Cross-site request rejected`:
 
-- state-changing requests (anything but `GET`/`HEAD`/`OPTIONS`) to `/v1*`, `/openai/v1*`, `/backend-api/codex*`, the
-  unprefixed `/chat/completions`, `/completions`, `/responses`, `/mcp` and the
+- state-changing requests (anything but `GET`/`HEAD`/`OPTIONS`) to `/v1*`, `/openai/v1*`, `/backend-api/codex*`,
+  `/muse-code*`, the unprefixed `/chat/completions`, `/completions`, `/responses`, `/mcp` and the
   management zone when `Sec-Fetch-Site` is `cross-site`/`same-site` or `Origin` names another host;
 - any management request (`/v9/management*`, the panel paths) with a foreign `Origin` or a cross-site `Sec-Fetch-Site`,
   except a top-level document navigation (`GET`/`HEAD` with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document`)
-  to a panel page (`/`, `/accounts`, `/keys`, `/models`, `/usage`, `/members`, `/api-keys`, `/limits`, `/settings` and their sub-paths) or
+  to a panel page (the control panel paths classified as the management zone, above, and their sub-paths) or
   `/management.html`: a link to a panel page still opens it, while frames (clickjacking), `/assets/*` and every
   `/v9/management*` request are refused (OAuth providers redirect to the public callback paths, never there);
-- WebSocket upgrades (`GET /v1/responses`, `/backend-api/codex/responses`) whose `Origin` is not the Worker's own host
+- WebSocket upgrades (`GET /v1/responses`, `/responses`, `/backend-api/codex/responses`) whose `Origin` is not the Worker's own host
   (403 `Cross-origin WebSocket rejected`);
 - any hub API request (`/v0/management*`, ADR 0052) with a foreign `Origin` or a cross-site `Sec-Fetch-Site`, whatever
   the method; its writes must carry JSON (415 otherwise).
@@ -482,8 +494,9 @@ admin's session. Before authentication the gate (`packages/auth/src/csrf.ts`) re
 The app host's `/mcp` is checked like a management request that is no panel page: a foreign `Origin` or a cross-site
 `Sec-Fetch-Site` is refused whatever the method, and a `POST` must carry JSON (415 otherwise).
 
-Management writes must also carry `Content-Type: application/json` (`multipart/form-data` for `POST /credentials`,
-`application/yaml`/`text/yaml` for `POST /settings/import`) or have no body; other types answer 415. The management zone never sends
+Management writes must also carry a JSON content type (`application/json` or `application/*+json`; `multipart/form-data`
+for `POST /credentials` and `POST /oauth/import`; `application/yaml`, `application/x-yaml`, `text/yaml` or `text/x-yaml`
+for `POST /settings/import`) or have no body; other types answer 415. The management zone never sends
 CORS headers, so other origins cannot pass a preflight or read a management response. Client API routes keep
 `Access-Control-Allow-Origin: *` for reads.
 
@@ -496,8 +509,8 @@ put a server-side client in between.
 - Go's `POST /requests/api-call` (substitutes `$TOKEN$` into a request to any host the caller names, the upstream
   panel's quota probe) is not ported. The hub API's narrow `POST /v0/management/api-call` (ADR 0052) is not it: it
   sends an account's token only to one of seven fixed provider endpoints of that account's provider, with headers and
-  bodies Commissary builds, and answers the provider's status and body with the token redacted, so tokens still never
-  leave the Workers. Quota checks (`POST /credentials/quota`) call the auth file's own provider usage
+  bodies Commissary builds, and answers the provider's status and body with the token redacted, so tokens reach only
+  those fixed endpoints, never the caller or a caller-chosen destination. Quota checks (`POST /credentials/quota`) call the auth file's own provider usage
   endpoint. Key tests (`POST /provider-keys/probe`) send a config key to the `base-url` stored with it, and an admin can
   change that `base-url` while keeping the key (`PUT /provider-keys/groups`, or a config import): an org admin can still direct a stored key to a host of their choice, and a plain member the same for their own private key groups
   (only their own key can be sent there). The replies carry no

@@ -12,8 +12,8 @@ export COMMISSARY_API_KEY='cms_…'
 
 Send the key wherever the client sends a provider key: `Authorization: Bearer <key>` (OpenAI, Codex, Claude Code's auth
 token, MCP clients), `x-api-key` (Anthropic), `x-goog-api-key` or `?key=` (Gemini). The client API (`/v1*`,
-`/openai/v1*`, `/backend-api/codex*`, the unprefixed `/chat/completions`, `/completions`, `/responses`, and the MCP
-endpoint `/mcp` on the API host) is not behind Cloudflare Access, so no Access headers are needed. A missing key answers
+`/openai/v1*`, `/backend-api/codex*`, `/muse-code*` (the Muse Code CLI relay), the unprefixed `/chat/completions`,
+`/completions`, `/responses`, and the MCP endpoint `/mcp` on the API host) is not behind Cloudflare Access, so no Access headers are needed. A missing key answers
 `401 {"error":"Missing API key"}`; a wrong, revoked or expired key `401 {"error":"Invalid API key"}`. Revoking a key in
 the panel takes effect within 30 seconds. List the model ids you can use with `GET /v1/models`.
 
@@ -91,8 +91,9 @@ env_key = "COMMISSARY_API_KEY" # sent as "Authorization: Bearer <key>"
 Run `codex` with `COMMISSARY_API_KEY` exported. Codex sends `/v1/responses` (HTTP/SSE, or the WebSocket upgrade on the same path)
 and `/v1/responses/compact`.
 
-The Worker also serves the ChatGPT-backend paths `/backend-api/codex/responses`, `/responses/compact` and `/alpha/search`
-for tools that hard-code them; they take the key the same way.
+The Worker also serves the ChatGPT-backend paths `/backend-api/codex/responses`, `/backend-api/codex/responses/compact`,
+`/v1/responses/compact`, `/responses/compact`, `/backend-api/codex/alpha/search` and `/v1/alpha/search` for tools that
+hard-code them; they take the key the same way.
 
 ## OpenAI SDKs
 
@@ -331,7 +332,8 @@ Codex, Claude, xAI and Antigravity accounts.
 
 - **Hub URL**: the API URL, the address API keys are sent to: the API host (`https://api.example.com`); the app host on
   a stage with one host (`https://commissary.example.com`); a preview's API Worker `workers.dev` URL. The panel shows it
-  (`GET /me` `api_url`). On a self-hosted stage with a separate API host, pointing T3 Code at the app host gets Access's
+  (`GET /me` `api_url` when the deployment has an API host or is a preview; on a one-host stage the panel uses its own
+  origin). On a self-hosted stage with a separate API host, pointing T3 Code at the app host gets Access's
   sign-in redirect (and the app Worker's `404` naming the API host), not the hub.
 - **Key**: a **management key** (`cmsm_…`), not an API key. Issue it yourself in the panel under **Management keys**:
   the hub acts as you, the key's issuer. A `member` key shows your own private accounts; an `admin` key (if you are an

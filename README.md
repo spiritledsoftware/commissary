@@ -127,7 +127,7 @@ curl https://llm.example.com/healthz \
 
 Open `https://llm.example.com/` and sign in through Access with an admin email. Then:
 
-- **Connect account** (top bar) logs in to Claude, Codex, Antigravity, xAI, Kimi, … or uploads existing auth files;
+- **Connect account** (on the Accounts page) logs in to Claude, Codex, Antigravity, xAI, Kimi, … or uploads existing auth files;
 - **Provider keys** adds (Claude, OpenAI-compatible upstreams, Gemini, Vertex, OpenCode Zen/Go, TypeSafe and SubQ for
   System One models, …);
 - **API keys** creates the key your clients send (shown once: copy it).
@@ -247,17 +247,18 @@ More Access-specific answers: [ACCESS.md#troubleshooting](docs/ACCESS.md#trouble
 
 ## Provider support
 
-| Provider (credential)                                                | Client protocols served                                  | Notes                                                                                                      |
-| -------------------------------------------------------------------- | -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
-| Claude (OAuth login, provider key)                                   | OpenAI, Responses, Claude, Gemini, Interactions          | Claude Code cloaking and body signing; no uTLS (see limitations)                                           |
-| Codex / ChatGPT (OAuth browser or device, provider key)              | OpenAI, Responses (HTTP + WebSocket), Claude, Gemini     | `/backend-api/codex/*` aliases; no Codex live/realtime                                                     |
-| Gemini (provider key), Vertex (provider key, service account upload) | OpenAI, Claude, Gemini, Responses, Interactions          | No Gemini OAuth: Gemini-CLI auth files are rejected on import                                              |
-| Antigravity (OAuth)                                                  | OpenAI, Claude, Gemini, Interactions                     |                                                                                                            |
-| xAI (device login, provider key)                                     | OpenAI, Responses (HTTP + WebSocket), images, video, TTS |                                                                                                            |
-| Kimi / Kimi.ai (device login), Meta, Devin                           | OpenAI, Claude, Responses                                | Devin: authorization-code login                                                                            |
-| OpenCode Zen / OpenCode Go (provider key)                            | every client protocol                                    | Chat, Responses, Messages (and Zen Gemini) per model; Go keys show their usage quotas on the Accounts page |
-| OpenAI-compatible upstreams (provider key)                           | every client protocol                                    | Configured as `api-keys.openai-compatibility` groups                                                       |
-| TypeSafe, SubQ (provider key)                                        | System One (`POST /v1/systemone`, TypeSafe's API)        | System One models (Jev, SubQ Snap); SubQ takes at most 4 images and no Box questions                       |
+| Provider (credential)                                                | Client protocols served                                  | Notes                                                                                                        |
+| -------------------------------------------------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| Claude (OAuth login, provider key)                                   | OpenAI, Responses, Claude, Gemini, Interactions          | Claude Code cloaking and body signing; no uTLS (see limitations)                                             |
+| Codex / ChatGPT (OAuth browser or device, provider key)              | OpenAI, Responses (HTTP + WebSocket), Claude, Gemini     | `/backend-api/codex/*` aliases; no Codex live/realtime                                                       |
+| Gemini (provider key), Vertex (provider key, service account upload) | OpenAI, Claude, Gemini, Responses, Interactions          | No Gemini OAuth: Gemini-CLI auth files are rejected on import                                                |
+| Antigravity (OAuth)                                                  | OpenAI, Claude, Gemini, Interactions                     |                                                                                                              |
+| xAI (device login, provider key)                                     | OpenAI, Responses (HTTP + WebSocket), images, video, TTS |                                                                                                              |
+| Kimi / Kimi.ai (device login), Meta, Devin                           | OpenAI, Claude, Responses                                | Devin: authorization-code login                                                                              |
+| GitHub Copilot (OAuth device login)                                  | OpenAI, Claude, Gemini, Responses, Interactions          | Copilot CLI presets through Chat Completions, Messages or Responses by model; no account `/models` discovery |
+| OpenCode Zen / OpenCode Go (provider key)                            | every client protocol                                    | Chat, Responses, Messages (and Zen Gemini) per model; Go keys show their usage quotas on the Accounts page   |
+| OpenAI-compatible upstreams (provider key)                           | every client protocol                                    | Configured as `api-keys.openai-compatibility` groups                                                         |
+| TypeSafe, SubQ (provider key)                                        | System One (`POST /v1/systemone`, TypeSafe's API)        | System One models (Jev, SubQ Snap); SubQ takes at most 4 images and no Box questions                         |
 
 The matrix is indicative: which (client protocol, provider) pairs work follows the registered translators in
 `packages/translation/src/translator/builtin.ts`; an unsupported pair answers with a 4xx/501 error.
@@ -273,7 +274,8 @@ The matrix is indicative: which (client protocol, provider) pairs work follows t
 - **WebSocket CPU limit.** A Responses WebSocket lives in the invocation that accepted it and is bounded by the CPU
   limit (`COMMISSARY_CPU_MS`). There are no ping keep-alives (`streaming.keepalive-seconds` is ignored).
 - **Not supported:** plugins, TUI, mDNS discovery, pprof, git/Postgres/object-store config backends, request-log files,
-  Codex live/realtime (WebRTC/SIP), the AI Studio `wsrelay` gateway, `/v0/management` and the Go server's client API keys
+  Codex live/realtime (WebRTC/SIP), the AI Studio `wsrelay` gateway, the rest of the Go server's `/v0/management` API
+  (except the hub API's `auth-files`, `api-call` and `reset-quota` routes, ADR 0052) and the Go server's client API keys
   (API keys replace them). `/v1/responses/compact` answers 501 for Gemini/Vertex credentials.
 
 Per-provider details: [ARCHITECTURE.md](docs/ARCHITECTURE.md); config keys without effect:

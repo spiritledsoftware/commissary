@@ -1,5 +1,5 @@
 ---
-status: accepted, amended by ADR-0041 (Browser Run is the first browser provider), below (no session caps) and ADR-0048 (no hosted agents)
+status: accepted, amended by ADR-0041 (Browser Run is the first browser provider), below (no session caps; #270 crawl tools) and ADR-0048 (no hosted agents)
 ---
 
 # The hosted browser is a built-in toolkit, not an area
@@ -67,3 +67,7 @@ The decision first capped concurrent sessions per org and per member with a depl
 ## Amendment: no hosted agents
 
 ADR 0048 removes hosted agents, so there is no agent run whose browser sessions someone must watch, and its handoffs need no other answerer: a handoff is answered by the session's member, who alone is minted its Live View. The count of areas above is now two, Models and Tools.
+
+## Amendment: crawl tools (#270)
+
+The crawl tools (`browser_crawl_start`, `browser_crawl_result`, `browser_crawl_cancel`) are separate tools that call Browser Run's REST `/crawl` API rather than the Worker binding (`packages/tools/src/browser/browser-run.ts`), and their browser time is not metered yet (`packages/tools/src/toolkits/built-in.ts`; docs/ARCHITECTURE.md "Tools", "Crawls").

@@ -112,7 +112,7 @@ A named group of members within one org. Grants and spend limits can name a team
 _Avoid_: group
 
 **Plain member**:
-A member with the lowest role: they use Commissary and see their own usage, and manage nothing.
+A member with the lowest role: they use Commissary, see their own usage and limits, manage their own API keys, use the Tools and Approvals pages, and manage nothing of the org's.
 _Avoid_: user, viewer
 
 **Auto-join**:
@@ -180,8 +180,9 @@ The secret of a deployment that protects every org's data key. Rotating it does 
 _Avoid_: master key, encryption key (unqualified)
 
 **Data key**:
-The key of one org that encrypts the secrets the org stores: its auth files and its config entries. No other org can
-read them with its own data key.
+The key of one org that encrypts the secrets the org stores: its auth files and config entries, and the Tools area's
+secrets (toolkit and OAuth credentials, browser profiles, pending approval arguments). No other org can read them
+with its own data key.
 _Avoid_: org key, encryption key (unqualified)
 
 **Outbound guard**:
@@ -192,8 +193,8 @@ _Avoid_: SSRF filter, egress filter, allowlist
 ### Providers and credentials
 
 **Provider**:
-An upstream LLM service the Models area can call: Claude, Codex, Gemini, Vertex, xAI, Antigravity, Kimi, Meta, Devin, OpenCode
-Zen, OpenCode Go, TypeSafe, SubQ, or any single OpenAI-compatible endpoint.
+An upstream LLM service the Models area can call: Claude, Codex, Gemini, Vertex, xAI, Antigravity, Kimi, Meta, Devin, GitHub
+Copilot, OpenCode Zen, OpenCode Go, TypeSafe, SubQ, or any single OpenAI-compatible endpoint.
 _Avoid_: upstream (as a noun), family, executor type, section
 
 **Channel**:
@@ -418,8 +419,9 @@ credential.
 _Avoid_: peek, first byte
 
 **Selection**:
-Choosing the credential for an attempt. Commissary keeps the available credentials that the principal's grants allow,
-takes the highest priority tier, applies the routing strategy and then honours session affinity.
+Choosing the credential for an attempt. Commissary keeps the available credentials that the principal's grants allow;
+a session-affinity binding outranks priority; otherwise it takes the highest priority tier and applies the routing
+strategy.
 _Avoid_: scheduling, rotation
 
 **Priority tier**:
@@ -492,8 +494,8 @@ Clearing a credential's cooldowns.
 _Avoid_: quota reset, reset (on its own)
 
 **Allowance**:
-A usage limit that the provider reports for an account over a period (five-hour, weekly, monthly), with the share used
-and the time it renews.
+A usage limit that the provider reports for an account over a period (five-hour, daily, weekly, monthly), with the
+share used and the time it renews.
 _Avoid_: quota window, usage window, bucket, quota
 
 **Pace**:
@@ -649,7 +651,8 @@ Commissary has none.
 _Avoid_: tier, subscription, Pro
 
 **Free usage**:
-The requests and tool calls, browser hours and computer hours an org gets free each month, on either plan.
+The requests and tool calls and browser hours an org gets free each month, on either plan (computer hours have no
+free allowance).
 _Avoid_: allowance, quota (a provider's), free tier, credits
 
 **Plan limit**:
@@ -811,7 +814,8 @@ the time a price per computer hour applies to.
 _Avoid_: sandbox time, container time (just-bash's time is not metered)
 
 **Sandbox provider**:
-The service behind a sandbox toolkit, reached through Commissary's own adapter, such as Cloudflare or Daytona.
+The service behind a sandbox toolkit, reached through Commissary's own adapter; Cloudflare's sandbox is currently
+the one provider built (later adapters could be Daytona, E2B, Modal, Vercel Sandbox).
 _Avoid_: provider (on its own: that is a model provider), sandbox host, backend (just-bash and the computer are the
 backends of Cloudflare's sandbox)
 

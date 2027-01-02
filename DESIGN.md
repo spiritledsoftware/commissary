@@ -288,8 +288,8 @@ Square signage. Buttons take a 3px radius; meters 1px. Blades have a square tail
 
 ### Form Fields
 
-- Label above in 0.75rem stone-4 (600); the input is 40px, white, 2px stone-3 border that goes ink on focus and red
-  when invalid, with the message beneath in red 0.75rem (650). Help text beneath in stone-4.
+- Label above in 0.8125rem stone-4 (600); the input is 40px, white, 2px stone-3 border that goes ink on focus and red
+  when invalid, with the message beneath in red 0.8125rem (650). Help text beneath in stone-4.
 
 ### Filter Tabs
 
@@ -354,8 +354,8 @@ Square signage. Buttons take a 3px radius; meters 1px. Blades have a square tail
 ### Request Log
 
 - A table of requests, newest first: the time (a chevron button, 600, tabular figures) opens the request in place as a
-  stone-1 block of labelled facts (caption labels, 600 values), then the provider's failure body under a hairline,
-  captioned with the trail mark and its status.
+  stone-1 block of labelled facts (caption labels, 600 values), then the trail mark with the HTTP status and optional
+  error type/code under a hairline.
   Secondary figures (in/out tokens, the user) sit under the main one in stone-4 captions. A failed result is red with
   the trail mark and the HTTP status. Older pages append below behind a secondary "Show older requests" button. On
   narrow screens each request becomes three lines: time and result, model and tokens, account and latency.

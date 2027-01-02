@@ -1,5 +1,5 @@
 ---
-status: partly superseded by ADR-0030, amended by ADR-0052
+status: partly superseded by ADR-0030, amended by ADR-0052, below (setting names; preview hosts)
 ---
 
 # The API and the panel may have separate hostnames
@@ -13,3 +13,7 @@ The split gives clients a stable address that is only an API, and it frees the b
 - Moving to an API host changes every client's base URL, and on a hosted proxy people sign in again because the session cookie belongs to the old hostname.
 - The Turnstile widget of a hosted proxy names the app host; its OAuth callbacks name the auth host (ADR 0030).
 - Clients that sign in through Access send the app application's token to the API host; the API Worker verifies it against the application's AUD itself.
+
+## Amendment: setting names and preview hosts
+
+The settings this decision named were later renamed: the base domain is `COMMISSARY_DOMAIN`, the app host `COMMISSARY_APP_DOMAIN` and the API host `COMMISSARY_API_DOMAIN` (`infra/settings.ts`; docs/DEPLOY.md). Under ADR 0030, a pull-request preview no longer serves everything from the app Worker's URL: each preview deploys its app Worker on one `workers.dev` URL and its API Worker on another (and the auth Worker on a third on Commissary Cloud).

@@ -83,14 +83,15 @@ auth Worker, the app Worker.
    it serves behind Access to MCP clients Access signs in (ADR 0045). It binds the state Worker's Durable Objects by script name, which is also
    why Alchemy deploys it after the state Worker, and no secrets keys, which only the ControlPlane reads.
 3. **`Api`** (`apps/api`), the API Worker: the client API (`/v1`, `/v1beta`, `/v1internal`, `/openai/v1`,
-   `/backend-api/codex`, `/chat/completions`, `/completions`, `/responses`, the MCP endpoint `/mcp`, toolkits' CIMD
-   document `/oauth/toolkits/client.json`), `/healthz` and the cron trigger, under no Access
+   `/backend-api/codex`, `/muse-code`, `/chat/completions`, `/completions`, `/responses`, the MCP endpoint `/mcp`,
+   toolkits' CIMD document `/oauth/toolkits/client.json`), the hub API (`/v0/management/*`, ADR 0052), the MCP OAuth
+   protected-resource metadata path on Commissary Cloud, `/healthz` and the cron trigger, under no Access
    application of its own: clients send API keys. It binds the Durable Objects by script name too, and the per-org rate limit
    on Commissary Cloud. It defines no Durable Object of its own. Where it answers:
    - on the API host when there is one ([API host](#api-host)), as its custom domain;
    - else on the app host, through **zone routes** `<app host>/v1*`, `/openai/v1*`, `/backend-api/codex*`,
-     `/chat/completions*`, `/completions*`, `/responses*`
-     and `/oauth/toolkits/client.json*`, and on Commissary Cloud
+     `/muse-code*`, `/chat/completions*`, `/completions*`, `/responses*`,
+     `/oauth/toolkits/client.json*` and `/v0/management*` (the hub API), and on Commissary Cloud
      `/mcp*` (a route runs in front of
      the app Worker's custom domain on the same hostname); the bypass application of the client API paths takes them
      out of the app host's Access application ([Operations](#operations)). A self-hosted stage with one host has no
@@ -196,8 +197,9 @@ default the base domain, so a `.env` that sets `COMMISSARY_DOMAIN` alone serves 
 
 `COMMISSARY_API_DOMAIN` (optional, ADR 0028) gives a deployment a second hostname, the **API host**: the API Worker's
 custom domain, which serves the client API (`/v1`, `/v1beta`, `/v1internal`, `/openai/v1`, `/backend-api/codex`,
-`/chat/completions`, `/completions`, `/responses`, `/mcp`, `/oauth/toolkits/client.json`) and `/healthz`, and nothing
-else. The **app host** ([Base
+`/muse-code`, `/chat/completions`, `/completions`, `/responses`, `/mcp`, `/oauth/toolkits/client.json`), the hub API
+(`/v0/management/*`, ADR 0052), the MCP OAuth protected-resource metadata path on Commissary Cloud, and `/healthz`, and
+nothing else. The **app host** ([Base
 domain and app host](#base-domain-and-app-host)) is the app Worker's: the control panel, sign-in and the management API,
 and no client API route, with no zone routes. A path on the wrong host answers `404` with the host that serves it
 (`apps/app/src/http/hosts.ts`, `apps/api/src/http/hosts.ts`). The panel's API keys page tells clients the API host
@@ -308,7 +310,9 @@ differs**: the areas, toolkits and settings are the same.
 Commissary Cloud (ADR 0029; the mode of ADR 0026, `COMMISSARY_MODE=cloud`) has no Access application: people sign in with
 GitHub and/or Google (Better Auth), anyone may sign up, and each new person gets a Personal org they own. Platform admins
 are the people in `PLATFORM_ADMIN_EMAILS` signed in with that email verified by the provider;
-`PLATFORM_ADMIN_SERVICE_TOKENS` and every `ACCESS_*` setting are ignored, and scripts use management keys
+`PLATFORM_ADMIN_SERVICE_TOKENS` is ignored, and every `ACCESS_*` setting is ignored except `ACCESS_MANAGED_OAUTH`,
+`ACCESS_OAUTH_REDIRECT_URIS` and `ACCESS_OAUTH_LOOPBACK_CLIENTS`, which are refused on Commissary Cloud (unset them);
+scripts use management keys
 ([ACCESS.md](ACCESS.md#commissary-cloud)).
 
 Sign-in has a Worker of its own (ADR 0030): **`Auth`** (`apps/auth`), the auth Worker, on the **auth host**
@@ -498,8 +502,11 @@ It manages:
   Cloud's auth host (and of the `cloud` stage's);
 - `commissary-ci-check`, the Access service token of the post-deploy check;
 - in both environments, the secrets `CLOUDFLARE_API_TOKEN`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` and the
-  variables `CLOUDFLARE_ACCOUNT_ID`, `ACCESS_*` (from `.env`) and `ACCESS_ALLOW_SERVICE_TOKEN_IDS` (the check token's
-  ID, and in `production` also `.env`'s); in `production` also `COMMISSARY_DOMAIN`, `COMMISSARY_APP_DOMAIN`, `COMMISSARY_API_DOMAIN` and, when `.env`
+  variables `CLOUDFLARE_ACCOUNT_ID`, `ACCESS_TEAM_DOMAIN`, `ACCESS_ALLOW_EMAILS`, `ACCESS_ALLOW_EMAIL_DOMAINS`,
+  `PLATFORM_ADMIN_EMAILS`, `ACCESS_SESSION_DURATION` and `ACCESS_ALLOW_SERVICE_TOKEN_IDS` (the check token's ID, and in
+  `production` also `.env`'s; `production` also gets the Managed OAuth variables when Managed OAuth is on). Other
+  `ACCESS_*` settings (`ACCESS_AUD`, `ACCESS_SERVICE_TOKENS`, `ACCESS_SERVICE_TOKEN_HEADER`, `PLATFORM_ADMIN_SERVICE_TOKENS`)
+  are not written by `ci:setup`; in `production` also `COMMISSARY_DOMAIN`, `COMMISSARY_APP_DOMAIN`, `COMMISSARY_API_DOMAIN` and, when `.env`
   turns the computer on, `COMMISSARY_COMPUTER=on` and a `COMMISSARY_COMPUTER_INSTANCE` other than the default
   ([Optional pieces](#optional-pieces)); and Commissary Cloud's settings where `.env` sets them
   ([Commissary Cloud](#commissary-cloud));
@@ -549,7 +556,7 @@ the stack (`pnpm exec alchemy destroy --config stacks/github.ts --stage ci --pro
 - **API keys.** On a stage with one host, the deploy adds, after the API Worker and its zone routes (the bypass depends
   on the API Worker's output, so the client API never leaves Access while a Worker that only reads the Access edge's JWT
   serves it), an Access application with a Bypass policy on the client API paths (`/v1*`, `/v1beta*`, `/v1internal*`,
-  `/openai/v1*`, `/backend-api/codex*`, `/chat/completions`, `/completions`, `/responses`,
+  `/openai/v1*`, `/backend-api/codex*`, `/muse-code`, `/chat/completions`, `/completions`, `/responses`,
   `/oauth/toolkits/client.json`, and last the hub API's `/v0/management*`, ADR 0052; not `/mcp`), so clients reach the
   API Worker with an API key and no Access sign-in; an API host or a preview needs none
   ([ACCESS.md](ACCESS.md#api-keys)). From that deploy on, clients that send Access service token headers to those paths
@@ -614,7 +621,7 @@ the stack (`pnpm exec alchemy destroy --config stacks/github.ts --stage ci --pro
 - **Stale previews.** If a destroy fails, rerun the job, or run `pnpm run destroy --stage pr-<number>` locally.
 - **`auth_index` key.** `AUTH_INDEX_KEY` (the HMAC key of the credential handle `auth_index`,
   `packages/models/src/management/auth-index.ts`) is an Alchemy `Random` in `alchemy.run.ts`: minted on a stage's first deploy, kept in
-  the (encrypted) state store and bound as a secret of both Workers on every deploy. No GitHub secret or manual step is needed.
+  the (encrypted) state store and bound as a secret of the state, app and API Workers on every deploy. No GitHub secret or manual step is needed.
   `alchemy dev` uses a fixed key (`DEV_AUTH_INDEX_KEY`), the tests the one in `apps/app/vitest.config.ts`. A Worker with Access
   configured refuses that dev key and any key shorter than 64 characters, and logs the refusal: management calls that
   need an index fail (500), while serving requests keeps working (its request log lines then carry no `authIndex`).

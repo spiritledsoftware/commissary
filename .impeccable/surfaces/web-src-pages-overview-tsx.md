@@ -2,7 +2,7 @@
 version: 1
 slug: "web-src-pages-overview-tsx"
 primary_target: "apps/web/src/pages/Overview.tsx"
-related_targets: ["apps/web/src/components/Shell.tsx","apps/web/src/pages/Placeholder.tsx"]
+related_targets: ["apps/web/src/components/Shell.tsx","apps/web/src/pages/NotFound.tsx"]
 ---
 
 # Control panel (all pages)

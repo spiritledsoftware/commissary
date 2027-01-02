@@ -1,5 +1,5 @@
 ---
-status: partly superseded by ADR-0031, amended below (#227: the agent runs' Durable Object lives in the API Worker; ADR-0048: it is retired, then deleted)
+status: partly superseded by ADR-0031, amended below (#227: the agent runs' Durable Object lives in the API Worker; ADR-0048: it is retired, then deleted; BrowserSession and SandboxSession are state Worker Durable Objects)
 ---
 
 # Commissary runs as several Workers
@@ -47,3 +47,7 @@ Hosted agents' runs (#227, ADR 0040) are one Durable Object each, `AgentRun`, an
 ## Amendment: the agent runs' objects are retired and deleted
 
 ADR 0048 removes hosted agents, so nothing starts `AgentRun` or `AgentSchedule` objects any more. The release that removed them kept both classes in the API Worker as tombstones, with its own bindings, while the app Worker stopped binding them: Cloudflare refuses to delete a class another Worker binds, and the API Worker deploys before the app Worker. The release after it (#449) removed the classes, which deleted their namespaces and the old runs' data, so the API Worker defines no Durable Object class of its own any more. The deploy order above (the state Worker, then the API Worker, then the auth Worker, then the app Worker) is unchanged.
+
+## Amendment: session Durable Objects
+
+The state Worker also defines and exports the Tools area's session Durable Objects, `BrowserSession` (ADR 0039) and `SandboxSession` (ADR 0041), together with the sandbox's exported entrypoints `SandboxEgress`, `WorkspaceProxy` and `WorkspaceServiceProxy` (`apps/state/src/index.ts`; `alchemy.run.ts`). Only the state Worker binds `BrowserSession` and `SandboxSession` (reached only by its `ControlPlane`), and the sandbox's Dynamic Workers and computers reach the three entrypoints over `ctx.exports`; the app and API Workers still bind only the three core Durable Objects by the state Worker's `scriptName`.

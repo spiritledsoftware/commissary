@@ -25,4 +25,4 @@ We rejected four alternatives:
 
 ## Amendment: the Agents area is removed
 
-ADR 0048 removes the Agents area, so what the FSL protects on top of the Go server is now the Tools and Browser areas, with the Workers architecture, orgs, grants, spend limits and the panel named above. Nothing else here changes.
+ADR 0048 removes the Agents area, so what the FSL protects on top of the Go server is now the Tools area (including the browser and sandbox toolkits), with the Workers architecture, orgs, grants, spend limits and the panel named above. Nothing else here changes.
