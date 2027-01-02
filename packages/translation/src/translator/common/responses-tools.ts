@@ -16,7 +16,6 @@ import {
   type JsonObject,
   tryParseJson,
 } from "@commissary/json";
-import { isApplyPatchCustomTool } from "./apply-patch.ts";
 
 /** Resolved identity of a tool in OpenAI Responses format (`util.ResponsesToolIdentity`). */
 export interface ResponsesToolIdentity {
@@ -352,6 +351,3 @@ export const unwrapResponsesCustomToolInput = (argumentsText: string): string =>
 
   return trimmed;
 };
-
-export const isApplyPatchDescriptor = (descriptor: ResponsesToolDescriptor): boolean =>
-  isApplyPatchCustomTool(descriptor.tool);

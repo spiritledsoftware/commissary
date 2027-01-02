@@ -102,13 +102,6 @@ const parsed = (text: string): Result.Result<Schema.Json, string> => {
 const asDocument = (value: Schema.Json): DocumentObject | undefined =>
   Predicate.isObject(value) ? (value as DocumentObject) : undefined;
 
-/**
- * The OpenAPI 3.1 document `text` holds (JSON or YAML; OpenAPI 3.0, 3.1 or 3.2, or Swagger 2.0), or why it holds none.
- * Messages never quote the text.
- */
-export const parseOpenApiDocument = (text: string): Result.Result<DocumentObject, string> =>
-  Result.flatMap(readOpenApiDocument(text), upgradedOpenApiDocument);
-
 /** The object the document `text` holds (JSON or YAML), as it is: not checked as OpenAPI, nor upgraded. */
 export const readOpenApiDocument = (text: string): Result.Result<DocumentObject, string> =>
   Result.flatMap(parsed(text), (value) => {

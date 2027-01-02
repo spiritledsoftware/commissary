@@ -596,7 +596,7 @@ export const operationTool = (
 };
 
 /**
- * The tools of the OpenAPI 3.1 `document` (`parseOpenApiDocument`), fetched from `documentUrl` (undefined: uploaded,
+ * The tools of the OpenAPI 3.1 `document` (`readOpenApiDocument` + `upgradedOpenApiDocument`), fetched from `documentUrl` (undefined: uploaded,
  * so a relative server URL leads nowhere until the toolkit has a base URL), or why there are none to build.
  */
 export const openApiTools = (

@@ -64,9 +64,6 @@ export const isProviderSpecificRequest = (error: ExecutionError): boolean =>
 export const isRetryRoundError = (error: ExecutionError): boolean =>
   isRequestRetryRoundError(classifiable(error));
 
-export const isTransientTransport = (error: ExecutionError): boolean =>
-  isTransientTransportError(classifiable(error));
-
 // --- request-scoped error rules -------------------------------------------------------------------------------------
 
 export type RequestScopedAction =

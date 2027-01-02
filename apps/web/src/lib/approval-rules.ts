@@ -39,12 +39,6 @@ export interface RulesDraft {
   readonly marks: ReadonlyArray<MarkDraft>;
 }
 
-export const EMPTY_RULES_DRAFT: RulesDraft = {
-  writes: false,
-  writesApprover: CALLER_DRAFT,
-  marks: [],
-};
-
 export const draftOfApprover = (approver: Approver | undefined): ApproverDraft => {
   switch (approver?.kind) {
     case undefined:

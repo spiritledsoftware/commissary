@@ -201,7 +201,7 @@ let current: SignatureContext = {
 };
 
 /**
- * The scope whose isolate-wide cache is the default of {@link currentSignatureCache}. The Worker scopes caches by org,
+ * The scope whose isolate-wide cache is the default. The Worker scopes caches by org,
  * and its global org's id is this value.
  */
 export const DEFAULT_SIGNATURE_SCOPE = "global";
@@ -214,7 +214,7 @@ const scopeCaches = new Map<string, MemorySignatureCache>([
 const MAX_SCOPE_CACHES = 64;
 
 /**
- * The isolate-wide cache of `scope` ({@link DEFAULT_SIGNATURE_SCOPE}'s is the default of {@link currentSignatureCache}).
+ * The isolate-wide cache of `scope` ({@link DEFAULT_SIGNATURE_SCOPE}'s is the default).
  * The Worker passes the org: signatures are org data, so one org's thinking never meets another org's cached signature.
  */
 export const isolateSignatureCache = (scope: string): MemorySignatureCache => {
@@ -234,10 +234,6 @@ export const isolateSignatureCache = (scope: string): MemorySignatureCache => {
   return created;
 };
 
-export const currentSignatureCache = (): SignatureCache => current.cache;
-
-export const currentSignatureSettings = (): SignatureSettings => current.settings;
-
 /** Runs the synchronous `fn` with the given cache/settings installed and restores the previous context afterwards. */
 export const withSignatureContext = <T>(
   context: { readonly cache?: SignatureCache; readonly settings?: Partial<SignatureSettings> },
@@ -255,11 +251,6 @@ export const withSignatureContext = <T>(
   } finally {
     current = previous;
   }
-};
-
-/** Installs the process-wide default settings (tests). */
-export const setSignatureSettings = (settings: Partial<SignatureSettings>): void => {
-  current = { ...current, settings: { ...current.settings, ...settings } };
 };
 
 /** `cache.SignatureCacheEnabled()`. */

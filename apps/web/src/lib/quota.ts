@@ -212,10 +212,6 @@ export const quotaReading = (entry: CredentialEntry): QuotaReading => {
   return { windows: [], source: undefined, readAt: undefined };
 };
 
-/** The account's quota windows (shortest first for header figures, the provider's order for checked ones). */
-export const quotaWindows = (entry: CredentialEntry): ReadonlyArray<QuotaWindow> =>
-  quotaReading(entry).windows;
-
 export const windowLevel = (window: QuotaWindow): QuotaLevel => {
   if (window.usedPercent >= 100) return "out";
 

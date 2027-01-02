@@ -81,12 +81,8 @@ export const makeMemoryReplayCache = (
 
 let current: ReplayCache = makeMemoryReplayCache();
 
-/** The cache the Responses translators use (tests substitute their own with {@link setReplayCache}). */
+/** The cache the Responses translators use (tests substitute their own with {@link withReplayCache}). */
 export const replayCache = (): ReplayCache => current;
-
-export const setReplayCache = (next: ReplayCache): void => {
-  current = next;
-};
 
 /**
  * Runs the synchronous `run` with `cache` as the translators' cache. JavaScript is single threaded and `run` cannot

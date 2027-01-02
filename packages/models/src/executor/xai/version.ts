@@ -49,11 +49,6 @@ export const acceptableXaiClientVersion = (version: string): boolean =>
 
 let cached: { readonly version: string; readonly loadedAt: number } | undefined;
 
-/** Test hook: forgets the per-isolate copy. */
-export const resetXaiClientVersionCache = (): void => {
-  cached = undefined;
-};
-
 /** The active client version: KV (when bindings are available), else the fallback. Never fails. */
 export const currentXaiClientVersion: Effect.Effect<string> = Effect.gen(function* () {
   const now = yield* Clock.currentTimeMillis;

@@ -15,9 +15,7 @@ import { isJsonObject, type Json, tryParseJson } from "@commissary/json";
 import {
   type BackendResolver,
   bestEffort,
-  fixedBackend,
   keepValue,
-  makeMemoryBackend,
   putValue,
   resolveBackend,
   type SessionAddress,
@@ -210,7 +208,3 @@ export const makeSessionStateContinuityStore = (
     );
   },
 });
-
-/** In-memory store for tests (`now` is injectable). */
-export const makeMemoryContinuityStore = (now?: () => number): ContinuityStore =>
-  makeSessionStateContinuityStore(fixedBackend(makeMemoryBackend(now)));

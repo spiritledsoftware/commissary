@@ -27,8 +27,6 @@ export const OPENCODE_GO_WINDOWS = [
   { key: "monthly", id: "monthly", label: "Monthly", seconds: 30 * DAY },
 ] as const;
 
-export type OpenCodeGoWindowKey = (typeof OPENCODE_GO_WINDOWS)[number]["key"];
-
 const windowOf = (
   spec: (typeof OPENCODE_GO_WINDOWS)[number],
   raw: Json | undefined,

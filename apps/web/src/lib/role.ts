@@ -232,9 +232,6 @@ export const canRemove = (caller: Caller, target: OrgRole): boolean =>
 /** Whether people Access admits may join by themselves is decided by org owners. */
 export const canSetAutoJoin = (caller: Caller): boolean => atLeast(caller.role, "owner");
 
-/** Whether the client API still accepts an Access sign-in instead of an API key is decided by org owners too. */
-export const canSetAccessClients = canSetAutoJoin;
-
 /** Org admins list and revoke every API key of the org; every member their own. */
 export const seesEveryApiKey = (caller: Caller): boolean => atLeast(caller.role, "admin");
 

@@ -19,8 +19,6 @@ import { isArr, isObj, str } from "@commissary/translation";
 import {
   type BackendResolver,
   bestEffort,
-  fixedBackend,
-  makeMemoryBackend,
   resolveBackend,
   type SessionAddress,
 } from "@commissary/state";
@@ -115,10 +113,6 @@ export const makeSessionStateAdvisorOwnerStore = (
           }),
         ),
 });
-
-/** In-memory store for tests (`now` is injectable). */
-export const makeMemoryAdvisorOwnerStore = (now?: () => number): AdvisorOwnerStore =>
-  makeSessionStateAdvisorOwnerStore(fixedBackend(makeMemoryBackend(now)));
 
 /** `claudeAdvisorCredentialOwner`: the credential that minted an advisor block (empty without an id). */
 export const advisorCredentialOwner = (credential: CredentialSnapshot): string =>

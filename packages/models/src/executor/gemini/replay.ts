@@ -14,8 +14,6 @@ import { isJsonArray, type Json, tryParseJson } from "@commissary/json";
 import {
   type BackendResolver,
   bestEffort,
-  fixedBackend,
-  makeMemoryBackend,
   resolveBackend,
   type SessionAddress,
   type StateOp,
@@ -122,9 +120,3 @@ export const makeRequestReplayCache = (
     }),
   };
 };
-
-/** Request cache over an in-memory backend (tests). */
-export const makeMemoryRequestReplayCache = (
-  callerScope = "",
-  now?: () => number,
-): RequestReplayCache => makeRequestReplayCache(callerScope, fixedBackend(makeMemoryBackend(now)));

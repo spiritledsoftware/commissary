@@ -12,8 +12,6 @@ export const OPENCODE_GO = "opencode-go";
 
 export type OpenCodeProvider = typeof OPENCODE_ZEN | typeof OPENCODE_GO;
 
-export const OPENCODE_PROVIDER_KEYS: ReadonlyArray<OpenCodeProvider> = [OPENCODE_ZEN, OPENCODE_GO];
-
 export interface OpenCodeProviderSpec {
   /** Executor/registry key, also the `api-keys` family name. */
   readonly provider: OpenCodeProvider;

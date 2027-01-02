@@ -81,14 +81,6 @@ export const protectedResourceMetadataUrl = (config: McpOAuthConfig): string => 
   return `${resource.origin}${PROTECTED_RESOURCE_METADATA_PREFIX}${resource.pathname}`;
 };
 
-/** Whether `requestUrl` asks for the resource's metadata ({@link protectedResourceMetadataUrl}), on any host. */
-export const isProtectedResourceMetadataPath = (
-  config: McpOAuthConfig,
-  requestUrl: string,
-): boolean =>
-  URL.canParse(requestUrl) &&
-  new URL(requestUrl).pathname === new URL(protectedResourceMetadataUrl(config)).pathname;
-
 /** The MCP endpoint's RFC 9728 metadata: the resource, its authorization server, and that tokens go in a header. */
 export const protectedResourceMetadata = (config: McpOAuthConfig) => ({
   resource: config.resource,

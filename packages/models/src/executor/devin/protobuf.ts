@@ -211,5 +211,3 @@ export const fieldDouble = (field: ProtoField): number =>
 
 export const fieldFloat = (field: ProtoField): number =>
   new DataView(field.bytes.buffer, field.bytes.byteOffset, 4).getFloat32(0, true);
-
-export const utf8Bytes = (text: string): Uint8Array => encoder.encode(text);

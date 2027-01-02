@@ -21,8 +21,6 @@ import { isArr, isObj, str } from "@commissary/translation";
 import {
   type BackendResolver,
   bestEffort,
-  fixedBackend,
-  makeMemoryBackend,
   resolveBackend,
   type SessionAddress,
   type StateOp,
@@ -239,7 +237,3 @@ export const makeSessionStateToolAliasStore = (
     );
   },
 });
-
-/** In-memory store for tests (`now` is injectable). */
-export const makeMemoryToolAliasStore = (now?: () => number): ToolAliasStore =>
-  makeSessionStateToolAliasStore(fixedBackend(makeMemoryBackend(now)));
