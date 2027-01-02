@@ -34,8 +34,9 @@ curl "${H[@]}" -X POST "$M/settings/import" -H 'content-type: application/yaml' 
   aliases and exclusions, payload rules): what the document does not set goes back to its default. It is the only
   whole-configuration write, and the body is at most 512 KiB. Run it once for the first deployment; afterwards edit single
   settings, key groups and model rules in the panel, or script `PATCH /settings`.
-- There is no export route and no route that reads secrets back. Keep your `config.yaml` as the source of truth (or as the
-  file copy) and import it again to reset everything to it.
+- There is no route that exports the raw config or reads secrets back; `GET $M/export` exports an org's settings (secrets
+  masked), prices, credential summaries, grants, members, teams and service tokens. Keep your `config.yaml` as the source
+  of truth (or as the file copy) and import it again to reset everything to it.
 - Legacy top-level keys (`claude-api-key`, `codex-api-key`, `gemini-api-key`, `openai-compatibility`, `request-retry`, …) are
   migrated to the v8 layout on import; unknown or inapplicable keys are dropped. A malformed document answers 422
   `invalid_config` with a message (`line` and `column` for invalid YAML, `path` for a value that does not fit the schema);
@@ -81,7 +82,7 @@ under `not_applied`, and nothing else shows them:
 
 | Key                                                          | Why                                                                                                                 |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| `access.api-keys` (legacy top-level `api-keys`)              | Clients authenticate with Cloudflare Access, see [CLIENTS.md](CLIENTS.md)                                           |
+| `access.api-keys` (legacy top-level `api-keys`)              | Clients authenticate with Commissary API keys (ADR 0022); see [CLIENTS.md](CLIENTS.md)                              |
 | `requests.proxy-url`, per-group/per-key `proxy-url`          | Workers `fetch` cannot use outbound proxies                                                                         |
 | `api-keys.claude[].keys[].experimental-cch-signing`          | Kept for compatibility (also in Go); signing follows the credential type                                            |
 | `observability.logs.debug`, `observability.logs.request-log` | No debug/request-log files; Workers Logs carry one structured line per request                                      |
@@ -92,8 +93,9 @@ under `not_applied`, and nothing else shows them:
 
 `requests.streaming.keepalive-seconds` applies to SSE responses but not to the Responses WebSocket (no ping frames).
 
-- The client `api-keys:` list is **not enforced**: every client must now present an Access identity ([CLIENTS.md](CLIENTS.md)).
-  Give each client its own service token instead of a shared key.
+- The client `api-keys:` list is **not imported**: clients authenticate with Commissary API keys (`cms_…`, ADR 0022), so
+  create an API key for each client in the panel ([CLIENTS.md](CLIENTS.md)). `cloudflared access` tokens are honoured only
+  in `global` while its `access_clients` setting is on; Access service token headers are not accepted on the client API.
 
 ### OpenCode Zen / OpenCode Go
 
@@ -114,12 +116,13 @@ api-keys:
   opencode-go:
     - keys:
         - api-key: sk-…
-      # Optional: without `models`, every non-deprecated catalog model is registered (Zen: without its free models).
+      # Optional: without `models`, every non-deprecated catalog model is registered (Zen: free models are
+      # registered while cloaking is on, the default; `cloak.mode: never` or `upstream.opencode.disable-cloaking: true` drops them).
       models:
         - name: minimax-m3
         - name: deepseek-v4-flash
           alias: ds-flash
-          protocol: chat # chat | responses | messages | gemini (Zen only); overrides the catalog
+          protocol: chat # chat | responses | messages | gemini | systemone (gemini and systemone on Zen only); overrides the catalog
 ```
 
 `base-url` is optional (defaults to the gateway). Each model is posted to its own endpoint (from the OpenCode catalog, refreshed
@@ -171,14 +174,14 @@ Caveats:
 
 ## 3. OAuth re-login via the panel
 
-Logging in fresh avoids sharing refresh tokens. In the panel → _Accounts_ → _Connect account_ (or `GET $M/oauth/auth-url?provider=<claude|codex|antigravity|devin|xai|meta|kimi|kimi-ai>`):
+Logging in fresh avoids sharing refresh tokens. In the panel → _Accounts_ → _Connect account_ (or `GET $M/oauth/auth-url?provider=<claude|codex|antigravity|devin|xai|meta|kimi|kimi-ai|copilot>`):
 
 1. Open the returned authorization URL and sign in with the provider.
 2. **Authorization-code providers (Claude, Codex, Antigravity, Devin)**: the provider redirects to `http://localhost:<port>/…callback?code=…&state=…`.
    That page will not load (nothing listens on your machine). Copy the **full redirected URL** from the address bar and paste it into the panel's
    callback field (API: `POST $M/oauth/callback` with `{"provider":"codex","redirect_url":"<url>"}`). The Worker exchanges the code
    itself; poll `GET $M/oauth/status?state=<state>` until `ok`. The window is 5 minutes.
-3. **Device-code logins (Codex with `flow=device`, xAI, Meta, Kimi)**: show the code and URL, approve in the browser; the panel polls
+3. **Device-code logins (Codex with `flow=device`, xAI, Copilot, Meta, Kimi)**: show the code and URL, approve in the browser; the panel polls
    the status. No paste step.
 
 The credential is stored under the same file-name scheme as Go (e.g. `claude-<hash>-<email>.json`); a re-login of the same account
@@ -212,7 +215,7 @@ statistics are not migrated; new usage is recorded in D1 and shown in the panel.
 Before API keys (ADR 0022), clients of a Workers deployment authenticated through Cloudflare Access: with Access
 service token headers (`CF-Access-Client-Id`/`-Secret`), or with a `cloudflared access` token in the `cf-access-token`
 header. Since then the client API (`/v1*`, `/openai/v1*`, `/backend-api/codex*`, `/chat/completions`, `/completions`,
-`/responses`) are outside the Access application: the deploy adds a bypass application for those paths, so Access no
+`/responses`, `/muse-code*`) are outside the Access application: the deploy adds a bypass application for those paths, so Access no
 longer turns a service token into a sign-in there, and the Worker answers them itself.
 
 - **Service token headers stop working on the client API** with the deploy that adds the bypass. Move those clients

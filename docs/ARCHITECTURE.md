@@ -72,7 +72,7 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
                               adapter, Turnstile
     test/                     vitest suites in workerd: worker.ts re-exports the entry and the state Worker's objects
   apps/state/                 @commissary/state-worker: the state Worker, no routes (ADR 0030)
-    src/index.ts              exports ControlPlane, SessionState, Platform and BrowserSession; answers every request 404
+    src/index.ts              exports ControlPlane, SessionState, Platform, BrowserSession, SandboxSession, SandboxEgress, WorkspaceProxy and WorkspaceServiceProxy; answers every request 404
     src/dev.ts                its `alchemy dev` entry: index.ts plus the dev-only DevStateBridge entrypoint
     src/control-plane.ts      the ControlPlane Durable Object: @commissary/state's base composed with the Models,
                               Billing and Tools parts
@@ -196,8 +196,10 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   the client gate, request handling, translation, upstream `fetch`, streaming), the hub API (ADR 0052) and the cron
   jobs, never behind Access (clients send API keys, allowance readers management keys); on Commissary Cloud only, the **auth Worker** (`Auth`, `apps/auth`): Better Auth on the auth
   host and its `SignIn` database (see "Commissary Cloud").
-- **State Worker** (`State`, `apps/state`, ADR 0030): defines the three Durable Objects below and nothing else: no
-  routes, no domain, no `workers.dev` URL, and only the bindings their classes read. The app and the API Worker bind
+- **State Worker** (`State`, `apps/state`, ADR 0030): defines the three core Durable Objects below, plus Tools' `BrowserSession`
+  and `SandboxSession` objects and the sandbox's exported entrypoints (`SandboxEgress`, `WorkspaceProxy`,
+  `WorkspaceServiceProxy`), and nothing else: no routes, no domain, no `workers.dev` URL, and only the bindings their
+  classes read. The app and the API Worker bind
   them by the state Worker's script name, so a deploy uploads the state Worker first, and restarts the Durable Objects
   only when their own code changed (Alchemy uploads a Worker again only when its bundle changes). A call cut off by
   that restart ("Durable Object reset because its code was updated") is sent once more on a new stub: both Workers wrap
@@ -221,9 +223,11 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   path is the app Worker's MCP endpoint behind Access, ADR 0045). The
   app Worker answers a client API path that reaches it (but a self-hosted Commissary's `/mcp` itself) `404 {"error": "Not found: the client API is served at
   https://<API_DOMAIN>"}` (or "… by the API Worker" without an API host; "the hub API is served …" for `/v0/management*`),
-  checked before authentication; the API Worker answers every path but the client API, the hub API and `/healthz` `404 {"error": "Not found: … serves the client API only; the
-  control panel and the management API are at https://<APP_DOMAIN>"}`. Only the API Worker sends CORS headers, and
-  only on the client API (the panel calls the management API same-origin; the hub API sends none). `GET /me` reports the API host (or a preview's API Worker host) as
+  checked before authentication; the API Worker answers every path but the client API, the hub API, `/healthz` and, on Commissary Cloud, the MCP
+  endpoint's RFC 9728 metadata path (`/.well-known/oauth-protected-resource/mcp`, `apps/api/src/http/hosts.ts`) `404 {"error": "Not found: … serves the client API only; the
+  control panel and the management API are at https://<APP_DOMAIN>"}`. Only the API Worker sends CORS headers, on every
+  path it serves except the hub API (including unknown-route 404s, `/healthz` and the metadata path; `apps/api/src/http/cors.ts`);
+  the app Worker and the hub API send none. `GET /me` reports the API host (or a preview's API Worker host) as
   `api_url` for the panel. Revoking a key, removing a member, deleting an org or suspending a person or org on the app
   Worker reaches the API Worker's per-isolate caches within their windows (`VERIFIED_KEY_TTL_MS`, `STANDING_TTL_MS`:
   30 s each), as it always reached the app Worker's other isolates.
@@ -252,7 +256,7 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
     toolkits, their credentials, tool lists, overrides and prices; see "Tools"). Each part is an ordinary internal class
     (not an `RpcTarget`) constructed once per object with the base's in-object view (`OrgCore`: org id, member and team
     lookups, data key, the alarm), creates its own tables, and is invoked through `OrgControlPlane.invokePart(part, method, args)`,
-    a single plain-data RPC call (`rpcCallCount: 1`). `controlPlaneOf` / `controlPlaneStub` (`state/control-plane-stub.ts`) wraps the Durable Object stub
+    a single plain-data RPC call (`rpcCallCount: 1`). `controlPlaneOf` (`state/org.ts`) / `controlPlaneStub` (`state/control-plane-stub.ts`) wraps the Durable Object stub
     in a lightweight client-side Proxy so callers write `stub.models().pick(…)`, `stub.tools().x(…)` and `stub.billing().admit(…)`
     without ever returning or leaking an `RpcTarget` stub across the Durable Object boundary (while `composeControlPlane` temporarily keeps an untyped legacy `ControlPlane.prototype[name]` `RpcTarget` shim for one release per expand-then-contract). The base imports nothing from Models code (it lives in `@commissary/state`,
     which imports nothing from `apps/`); it tells the part what changed in the org (`ControlPlanePart`: a member left, a team was deleted,
@@ -273,12 +277,17 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   an `OrgKv` (`core/kv.ts`), bound to one org, which scopes every name with `orgScopedName` (a name of `global` that
   starts with `org.` is refused, so it cannot reach another org's entry; `global`'s unprefixed names are the one
   exception). Deployment-wide entries (the models.dev catalog and its refresh status, the xAI and Antigravity client
-  versions) go through a `DeploymentKv`, whose names are declared one by one with `deploymentKey(...)`. The `CACHE`
-  binding is read in `models/kv.ts` only (`orgKvOf`, `deploymentKvOf`); the lint rule `boundaries/org-scoped-kv` fails
-  any other source file that reads `CACHE`, names the `KVNamespace` type (the `env.ts` and `env.d.ts` declarations
-  aside) or uses the Cache API (the Workers use none today). Per-isolate caches: the auth caches (verified API and
-  management keys, standings), Billing's plans and plan-limit refusals, the `auth_index` indexers and the in-memory
-  Antigravity state are an `OrgCache`
+  versions, and the toolkit catalog's registry and refresh status) go through a `DeploymentKv`, whose names are declared
+  one by one with `deploymentKey(...)`. The `CACHE` binding is read in `models/kv.ts` and `tools/src/kv.ts` only
+  (`orgKvOf`, `deploymentKvOf`; Tools uses deployment-wide names only), through the helpers in `packages/core/src/kv.ts`;
+  the lint rule `boundaries/org-scoped-kv` allows only those three KV helper files to read `CACHE` or name the
+  `KVNamespace` type (the `env.ts` and `env.d.ts` declarations aside) or use the Cache API (the Workers use none today).
+  Per-isolate caches: the auth caches (verified API and
+  management keys, standings), Billing's plans and plan-limit refusals, the `auth_index` indexers, the in-memory
+  Antigravity state, the Claude session date-pin cache (`models/executor/claude/date-pin.ts`, bounded to 4096, keyed
+  by org and `addressName`, cleared for an org on deletion) and the Antigravity model-hints cache
+  (`models/executor/antigravity/models.ts`, bounded to 1024, 5-minute TTL, cleared on local cron write and org deletion)
+  are an `OrgCache`
   (`core/kv.ts`), keyed by the org and the name apart; the `ConfigReader` and registry snapshots are maps keyed by the
   typed `OrgId`; the signature caches of `@commissary/translation`, which cannot import `core`, take a plain scope,
   and `orgSignatureCache` (`models/signature/store.ts`) is where it is always an org id. No lint rule covers these
@@ -308,17 +317,21 @@ to `packages/billing/src/`), Tools' as `tools/...` (relative to `packages/tools/
   The Responses WebSocket does **not** use it: that state lives in the Worker invocation that accepted the socket (see
   "Responses WebSocket transports").
 - **KV `CACHE`**: the model catalog (one trimmed models.dev document, refreshed by cron or on demand) and the status of its
-  last refresh, best-effort caches (signature cache) with `expirationTtl`; org data under org-scoped keys.
+  last refresh, the xAI and Antigravity client versions, the toolkit catalog's registry and refresh status, best-effort
+  caches (signature cache) with `expirationTtl`; org data under org-scoped keys.
 - **D1 `USAGE`**: usage records written with `ctx.waitUntil`, each with its `org_id`; every query filters on it.
 - **Static assets** (`apps/web/dist/`, Worker runs first): the control panel (`apps/web` build).
 - **Cron trigger** (every 3 h, production only; on the API Worker, the runner `apps/api/src/scheduled.ts`, which
-  provides the state's and each area's env view itself): its own job (expired API keys), then each area's tasks
+  provides the state's and each area's env view itself): its own job (expired API keys, org-scoped), then each area's tasks
   (`ScheduledTask` of `@commissary/core`; Models' from `models/api.ts`): the model catalog refresh (the one
   models.dev document: every provider's models, OpenCode's included), Antigravity version and model entitlements, xAI client version, usage retention, the Devin user status, a
   safety sweep that re-arms credential refresh alarms, and the quota check of connected accounts; then Tools' tool list
-  refresh (`tools/scheduled-tasks.ts`, org-scoped: see "Tools"). A job is
-  deployment-wide (catalog, client versions, usage retention: once per run) or org-scoped (entitlements, Devin status,
-  refresh sweep, quota check: once per org the Platform registry lists, `global` first, with `CurrentOrg` set, a failure in one org not
+  refresh (`tool-list-refresh`, org-scoped) and toolkit catalog refresh (`toolkit-catalog-refresh`, deployment-wide), and
+  Billing's `billing-meter-events` (org-scoped) (`tools/scheduled-tasks.ts`, `billing/scheduled-tasks.ts`: see "Tools" and
+  "Billing"). A job is
+  deployment-wide (catalog, client versions, usage retention, toolkit catalog refresh: once per run) or org-scoped
+  (expired API keys, entitlements, Devin status, refresh sweep, quota check, tool list refresh, billing meter events: once
+  per org the Platform registry lists, `global` first, with `CurrentOrg` set, a failure in one org not
   stopping the next). When the registry cannot be read the org jobs run for `global` alone, so a registry outage does not
   stop the deployment's own jobs.
 
@@ -571,7 +584,7 @@ Port of `internal/thinking`, keeping the "canonical `ThinkingConfig` → central
   separate cooldowns, and its `auth_index` differs between them (`orgAuthIndexer`).
 - **Sources** (`models/credentials/`): auth JSON files imported through `importAuthFile`/`upsertCredential` (stored verbatim, sealed
   with the org's data key (_Stored secrets_ above), in the DO's SQLite `credentials` table; the file _is_ the metadata) and provider keys synthesised from `api-keys` config with
-  the Go content-hash ids (`synthesize.ts`, verified against the Go synthesizer via `tools/fixturegen/credentials`).
+  the Go content-hash ids (`synthesize.ts`).
   `derive.ts` turns a stored file into the immutable `Credential` (priority, weight, prefix, headers, exclusions,
   aliases, plan/domain attributes); global exclusions and aliases are applied at selection time, so config edits take
   effect immediately. Config credentials are never stored; their runtime state is pruned when their id disappears.
@@ -852,7 +865,7 @@ Core contracts every provider slice implements (Go references in each module hea
     as out-of-range text anyway), and a non-integral bound beyond 2^53 cannot exist.
   - _Input item ids_: besides the character replacement, `codex-input-ids.ts` carries the `SEEN`/`DUPLICATE` collision state and per-original collision
     key that Go added in `90c447d3` (together with the `tsc_` prefix for `tool_search_call`, which is not ported here: C5, #372).
-  - _Orphan tool outputs_: `sanitizeOrphanResponsesToolOutputs` (`translation/common/responses.ts`) runs in the Responses -> Codex translator and in
+  - _Orphan tool outputs_: `sanitizeOrphanResponsesToolOutputs` (`translation/translator/common/responses.ts`) runs in the Responses -> Codex translator and in
     `codex-prepare.ts` (HTTP Responses and Compact only, after the orphan delegation rewrite; WebSocket frames skip it as in Go, but their Codex
     translation still applies it). The text of a non-array output that has
     no text is the re-serialised JSON, where Go keeps the client's raw bytes.
@@ -882,8 +895,8 @@ Core contracts every provider slice implements (Go references in each module hea
   - The derived id also reaches executors as `ExecutionMetadata.derivedSessionId` (`ctx:v1:...`, absent with an explicit marker): OpenAI-compatible prompt-cache keys hash it like Go's `DerivedSessionUUID`, and Antigravity hashes it with the credential into its `request.sessionId` (Go `AntigravitySessionIDForAuth`).
   - Deviations: the Go JSON `Raw` text is replaced by the compact re-serialisation of the parsed body (sampling of >16 KiB JSON
     parts and `original_size` are measured on it), a sparse sample cut inside a multi-byte character decodes to U+FFFD, and
-    execution-session (WebSocket) metadata ids are not consulted. Go parity is tested with `tools/fixturegen/session`
-    (`packages/models/test/fixtures/session.json`: turns, fingerprints, derive ids, matcher scenarios).
+    execution-session (WebSocket) metadata ids are not consulted. Session-routing selection has its own tests in
+    `packages/models/test/session-routing-pick.test.ts`.
 
 ## Codex provider and Responses API (`models/executor/codex/`, `translation/translator/codex/`, `models/handlers/responses/`)
 
@@ -1091,8 +1104,8 @@ WebSocket transports"). Reuses the Codex translators
   tools) into the child call, validates identity (item id, call id, output index) and arguments, resequences `sequence_number` and
   fails the turn with one local `response.failed` frame plus a sanitised 502 (`Invalid apply_patch tool arguments received from
   upstream.`). EOF/`[DONE]` without a validated completion fails the same way. Non-stream, compact answers (bare response), SSE lines and the
-  WebSocket path (failure frame, upstream socket invalidated, EOF drop with an open patch call) use the same state. Verified against the real
-  Go state over 55 scripted scenarios (`go run ./tools/fixturegen/applypatch`, `packages/models/test/unit/apply-patch-responses.test.ts`). A non-string
+  WebSocket path (failure frame, upstream socket invalidated, EOF drop with an open patch call) use the same state. Stream-transport details are covered by
+  `packages/translation/test/apply-patch-bridge.test.ts`. A non-string
   patch history input is a request-scoped 400 (Go returns a plain error).
 - **Compaction over the xAI socket**: a `compaction_trigger` on a downstream WebSocket whose credential has `websockets` compacts the socket's
   recorded transcript over HTTP `/responses/compact` (`executeCompactionTriggerFromWebsocket`; without a transcript the request's own
@@ -1278,14 +1291,16 @@ evaluated per isolate and cached for 5 s (`ModelRegistry.snapshot`, `RegistrySna
   from the Go server's embedded JSON.
   - _Document_ (`models-dev.ts`): the models.dev `api.json` (≈5.4 MB) trimmed to the nine providers Commissary reads
     (`anthropic`, `google`, `google-vertex`, `xai`, `meta`, `kimi-code-plan-global`, `openai`, `opencode`, `opencode-go`)
-    and to the fields it uses: no prices (only a `free` flag where the OpenCode gateways list a model at 0/0), no
-    knowledge cut-off or other metadata. A document missing a provider or with a provider without models is invalid
+    and to the fields it uses: `id`, `name`, `description`, `status` (deprecated), `release_date`, `reasoning`,
+    `reasoning_options`, `modalities`, `limit`, `provider.npm` and `cost` (input, output, cache_read, cache_write,
+    reasoning, long-context tiers). Prices are kept to price usage records (ADR 0024), and a `free` flag is added where
+    the OpenCode gateways list a model at 0/0; no knowledge cut-off or other metadata is kept. A document missing a provider or with a provider without models is invalid
     (the one-document rule: it feeds every provider, so it is all or nothing); a single malformed model is skipped and
     counted (the refresh reports and logs the number). `reasoning_options: null` (models.dev's way to say a model reasons
     without settings) is kept as an empty list.
   - _Additions_ (`catalog-additions.ts`, `catalog/additions.json`): what Commissary owns on top, versioned data that is
-    never fetched: full records for models models.dev does not list (Antigravity and Devin entirely, models models.dev
-    dropped), per-model `facts` models.dev lacks (thinking `dynamicAllowed`, web search, ...), per-provider `defaults`,
+    never fetched: full records for models models.dev does not list (Antigravity, Devin and GitHub Copilot entirely, the
+    System One models of TypeSafe, SubQ and OpenCode Zen, models models.dev dropped), per-model `facts` models.dev lacks (thinking `dynamicAllowed`, web search, ...), per-provider `defaults`,
     `include`/`exclude` patterns and the Codex `plans` (which model ids each plan offers). Seeded once from the Go
     catalog. An addition only **fills gaps**: where models.dev has a value it wins (a wrong value is fixed at models.dev).
     Whether a Claude-protocol model can turn thinking off, and how, comes from the additions only, since Anthropic's
@@ -1308,8 +1323,9 @@ evaluated per isolate and cached for 5 s (`ModelRegistry.snapshot`, `RegistrySna
     change: models.dev's `none` effort now reaches the Codex plan models (`gpt-5.5`, `gpt-6-*`, `gpt-5.6-*`), so
     `reasoning.effort: "none"` is forwarded upstream instead of being lowered to `low`. The Codex client catalog
     (`catalog/codex_client_models.json`) keeps its own format and stays bundled.
-  - _Build_ (`catalog-build.ts`, `catalog.ts`): `buildModelsCatalog(document, additions)` makes the 13 sections (`claude`,
-    `gemini`, `vertex`, `aistudio`, `codex-free|team|plus|pro`, `kimi`, `antigravity`, `xai`, `devin`, `meta`). A provider
+  - _Build_ (`catalog-build.ts`, `catalog.ts`): `buildModelsCatalog(document, additions)` makes the 17 sections (`claude`,
+    `gemini`, `vertex`, `aistudio`, `codex-free|team|plus|pro`, `kimi`, `antigravity`, `xai`, `devin`, `copilot`, `meta`,
+    `typesafe`, `subq`, `opencode-zen`). A provider
     offers every current (not `deprecated`) text-output model models.dev lists for it, minus its `exclude`s, then the
     additions' own records. `aistudio` and `gemini` share `google`, `vertex` takes `google-vertex`, Codex plans take
     `openai`. Differences from Go: Devin is one aggregated section (a `devin/<id>` lookup resolves the whole section, Go's raw-section
@@ -1327,19 +1343,24 @@ evaluated per isolate and cached for 5 s (`ModelRegistry.snapshot`, `RegistrySna
     re-read at most once a minute, and falls back to the bundled one when KV is empty, unreadable or invalid. `models.catalog: embed` ignores the KV copy (the registry
     and the OpenCode executor read the bundled one at once, whatever KV still holds). The request path never fetches.
   - _Refresh_ (`refresh.ts`, `refreshModelsDev`): one operation for the cron task `model-catalog-refresh` (every 3 h like
-    `ModelsRefreshInterval`) and the panel's on-demand refresh. It downloads the document (default
-    `https://models.dev/api.json`, 30 s timeout, 16 MiB limit checked on `content-length` and while streaming), validates
-    and trims it, stores it only when it changed (then drops the isolate cache) and records the attempt in KV
-    (`registry/refresh-status.json`: time, outcome, reason, and the time the stored copy was last confirmed current). A failed,
+    `ModelsRefreshInterval`) and the panel's on-demand refresh. A cron run skips when a stored catalog exists and its
+    stored status was refreshed less than 12 hours ago (`CRON_REFRESH_MIN_AGE_MS`; the panel trigger bypasses the gate).
+    It sends the stored `etag`/`last_modified` as `If-None-Match`/`If-Modified-Since`, treats HTTP 304 as `unchanged`, and
+    otherwise downloads the document (default `https://models.dev/api.json`, 30 s timeout, 16 MiB limit checked on
+    `content-length` and while streaming), validates and trims it, stores it only when it changed (then drops the isolate
+    cache) and records the attempt in KV (`registry/refresh-status.json`: `attempted_at`, outcome, reason, `refreshed_at`,
+    `etag` and `last_modified`; skipped and running attempts write nothing). A failed,
     oversized or invalid download keeps the stored catalog. `models.catalog` chooses the source: empty = official,
     `embed` = delete the stored copy and serve the bundled snapshot, `disabled` = never refresh, otherwise one http(s)
     URL. `models.codex-catalog` and `models.devin-catalog` are accepted and no longer have an effect (listed under
     _Not applied_).
   - _One refresh at a time_: a download takes the **catalog refresh lease** in the Platform registry
-    (`withPlatformLease`, `state/platform/refresh-lease.ts`, which the toolkit catalog's refresh uses too:
-    `takeLease("catalog_refresh", …)` / `releaseLease(token)` of the general-purpose lease store `state/lease.ts`, as
-    the quota sweep's, table `catalog_refresh_lease`, atomic on the object's clock, 2 min expiry, given back with its token; the refresh is bounded
-    by its 30 s timeout so it is not renewed). The cron task and the panel therefore never download at once, in whichever
+    (`withPlatformLease`, `state/platform/refresh-lease.ts`: `takeLease("catalog_refresh", …)` / `releaseLease(token)` of
+    the general-purpose lease store `state/lease.ts`, table `catalog_refresh_lease`, atomic on the object's clock, 2 min
+    expiry, given back with its token; the refresh is bounded by its 30 s timeout so it is not renewed). The toolkit
+    catalog's refresh takes its own Platform lease `toolkit_catalog_refresh` (table `toolkit_catalog_refresh_lease`, also
+    not renewed); the quota sweep uses the ControlPlane's lease store with `quota_sweep` (table `quota_sweep_lease`, renewed
+    while it runs, see "Quota check"). The cron task and the panel therefore never download at once, in whichever
     isolates they run; the second gets `running` without a request being made. The invocation is held open with
     `waitUntil` until the lease is given back. A Platform registry that cannot be reached fails the refresh (exclusivity
     cannot be shown); `embed` and `disabled` need no lease.
@@ -1419,15 +1440,11 @@ evaluated per isolate and cached for 5 s (`ModelRegistry.snapshot`, `RegistrySna
   index, so they equal `/v1/models`; a model whose only routes are cooling is unlisted but still shown. The body also carries
   `oauth.model-alias`, `oauth.excluded-models`, `force_model_prefix`, per-channel account counts, `config_version` and `revisions` (the revision of each
   channel's rules by channel, the `If-Match` value of rule edits, see _Config entries_ below). Contract: `@commissary/contract/routing`.
-- Fixtures: `go run ./tools/fixturegen/registry` drives the real Go handlers (`OpenAIModels`, `ClaudeModels`,
-  `GeminiModels`, `GeminiGetHandler`, `WriteModelListResponse` detail mode) against a real `registry.ModelRegistry` and records
-  bodies and registry queries (`packages/models/test/fixtures/registry.json`).
-
-Deviations from Go: models are registered under the credential's **executor key** (`kimi.com` -> `kimi`), which is what
-`PickRequest.providers` is matched against; the quota window starts at the model state's observation time; Go's
-`GetFirstAvailableModel` sorts with an inconsistent comparator for models without `created`, the port is deterministic
-(newest, then id); credential/catalog edits show up within the 5 s snapshot TTL (1 min for KV catalogs). Not ported: plugin
-models and Home.
+  Deviations from Go: models are registered under the credential's **executor key** (`kimi.com` -> `kimi`), which is what
+  `PickRequest.providers` is matched against; the quota window starts at the model state's observation time; Go's
+  `GetFirstAvailableModel` sorts with an inconsistent comparator for models without `created`, the port is deterministic
+  (newest, then id); credential/catalog edits show up within the 5 s snapshot TTL (1 min for KV catalogs). Not ported: plugin
+  models and Home.
 
 **Codex client catalog** (`GET /v1/models[/{id}]?client_version=...`, `registry/codex-client-models.ts`, port of
 `internal/client/codex/models`): every available model becomes an entry cloned from its template in `codex_client_models.json`
@@ -1439,8 +1456,6 @@ unparseable versions), modalities, priorities, Devin display names, `client.code
 executor, `supportsApplyPatchProviders`) and `cpa_capabilities.web_search` for `client_version=cpa`. The body is plain `JSON.stringify` output.
 Difference from Go: `grok-imagine-video-1.5-lite` is hidden (`visibility: hide`) like the other Grok Imagine video models;
 Go's `isCodexClientImageOrVideoModel` leaves it out and lists it as a chat model (the listing test masks that one field).
-Fixtures: the real Go `OpenAIModels` handler over the registry scenarios (`codexClient` section of `packages/models/test/fixtures/registry.json`:
-per-entry and whole-body hashes of Go's sorted compact bytes, which the test reproduces itself before hashing).
 
 ## Token refresh (`models/credentials/refresh/`)
 
@@ -1636,7 +1651,7 @@ Deviations from Go (all deliberate, documented in code headers):
   `helps/claude_device_profile.go` local mode): confirmed Claude Code clients contribute their user agent / Stainless
   versions (only when they equal the configured baseline tuple; the platform is always pinned to the baseline), stored per
   credential and CLI entrypoint scope in the `SessionState` DO (sliding 7 d TTL, newer CLI version upgrades, compare-and-swap);
-  unconfirmed clients get the baseline. The Home KV mode is not ported. Go parity: `tools/fixturegen/claudeprofile`.
+  unconfirmed clients get the baseline. The Home KV mode is not ported.
 - **Claude Code client detection** (`claude/classify.ts` `detectClaudeCodeRequest`, `claude/user-agent.ts`; Go
   `helps/claude_client_detection.go`, `claude_code_user_agent.go`): `x-app` is `cli` or `cli-bg`; the native entrypoints are
   `cli`, `sdk-cli`, `sdk-ts` and `claude-vscode` plus `upstream.claude.header-defaults.native-entrypoints` (trimmed,
@@ -1692,8 +1707,10 @@ Deviations from Go (all deliberate, documented in code headers):
   store's longest TTL) with no `session-date-pin-days` setting, since a knob could only shorten the pin or turn it off, and
   "off" is the bug. The 1 h continuity entry no longer holds the date. Deliberate differences from Go: the key includes the
   caller scope (Go is single-tenant and keys by session alone, which would let a member who knows another member's session id
-  anchor its date); the expiry is extended at most once a day (a request is one read, and a compare-and-swap write happens about
-  once a day per active session) instead of on every request; a backend failure falls back to the local date. The first request
+  anchor its date); the expiry is extended at most once a day instead of on every request: warm requests are served from a bounded
+  per-isolate `OrgCache` (4096 entries, keyed by org and `addressName`, 0 `SessionState` reads); the first request in a
+  new isolate or after 24 h reads the stored pin and performs a compare-and-swap write when extending it, and org
+  deletion clears the cache; a backend failure falls back to the local date. The first request
   of a session anchors the date of a currentDate reminder in the caller's first user message (a string, or the first text block)
   or else the local date; a stored pin always wins over a later caller date. A leading string-form caller reminder is stripped
   before the billing fingerprint and the prompt id are computed (array-form reminders are replaced by the injection). Requests
@@ -1834,8 +1851,8 @@ Deviations from Go (all deliberate, documented in code headers):
   `gemini-interactions.json`, `interactions-*.json`): gemini->gemini, claude->gemini, openai->gemini,
   openai-response->gemini, interactions<->gemini, interactions->interactions (passthrough). Shared Gemini pieces live
   in `translator/gemini/{common,util}`: contents merging, thought-signature replay policy (Gemini target only; other
-  providers' signatures are never replayable for Gemini, so only the Gemini decision table is ported), JSON-schema
-  cleaners and the MIME table.
+  providers' signatures are never replayable for Gemini, so only the Gemini decision table is ported) and JSON-schema
+  cleaners; the MIME table is `translator/common/mime-types.ts`.
 - **Responses (`translator/gemini/openai/responses/`)**: request/response ported file by file (carrier, trailing
   signature, tools, media, web search, streaming and non-streaming). Gemini returns whole function calls, so the
   apply_patch bridge is reduced to strict `{"input": ...}` validation (`finishApplyPatchArguments`) plus the event
@@ -1959,10 +1976,10 @@ Deviations from Go (all deliberate, documented in code headers):
     stays model-unaware and keeps the union, and function return schemas and Gemini models keep theirs.
   - _Differences from Go_: a property named `const` is never read as a `const` keyword (Go would fabricate
     `properties.enum`); key order is preserved instead of Go's sorted marshal output.
-- **Fixtures**: cases with generated ids/timestamps are tagged `needs: ["id-normalization"]` and run by
-  translation's `test/translator-fixtures-ids.test.ts` (ids and `created_at` masked on both sides; thinking-summary
-  cases apply the real summary hooks); everything else must match the Go output structurally
-  (`test/translator-fixtures.test.ts`).
+- **Fixtures**: the shared harness (`test/translator-fixtures.test.ts`, `test/support/translator-fixtures.ts`) supports
+  `needs: ["thinking-summary"]` (which apply the real summary hooks); cases tagged `needs: ["id-normalization"]` are
+  currently skipped. Everything else must match the Go output structurally; the harness masks some wall-clock timestamps
+  (`normalizeClock`).
 - **Deviations from Go**: `TranslationError.body` returns the partially translated body for fixture parity only;
   there is no AI Studio executor, so none of its replay wiring exists; native Interactions never uses the ledger (as in Go);
   the ledger is keyed per target (`gemini-reasoning-replay`, `vertex-reasoning-replay`, `antigravity-replay`), where Go shares one
@@ -1997,8 +2014,7 @@ Port of `internal/translator/interactions/claude` (registered as `claude -> inte
   `status: incomplete`/length finish reasons -> `max_tokens`, function calls -> `tool_use`, usage re-based so that Claude's
   `input_tokens` excludes cache reads/writes.
 - **Fixtures**: `corpus/claude-interactions.json` (101 cases: Go tests ported plus edge cases); the golden harness now also masks
-  the wall-clock `msg_<unixnano>` ids. End-to-end: `packages/models/test/claude-interactions-pipeline.test.ts` (gemini-interactions through the
-  full pipeline, Devin through its executor with a Claude source).
+  the wall-clock `msg_<unixnano>` ids.
 
 ## OpenAI-compatible upstream for every client protocol (`translation/translator/openai/`, `models/executor/openai-compat/`)
 
@@ -2007,7 +2023,7 @@ Port of `internal/translator/openai/{claude,gemini,openai,interactions}` plus th
 claude/gemini/openai-response -> openai, interactions <-> openai (Chat Completions) and interactions <-> openai-response;
 `handlers/openai/routes.ts` already converts Responses-shaped bodies sent to `/v1/chat/completions`.
 
-- **Client `tool_search`** (`openai/openai/responses/tool-search.ts`, `tools.ts`; Go `openai_openai-responses_tool_search.go`, CLIProxyAPI
+- **Client `tool_search`** (`openai/openai/responses/tools.ts`, `request.ts`, `response.ts`; Go `openai_openai-responses_tool_search.go`, CLIProxyAPI
   `8c9a7851`): ungated and always on, the Codex `tool_search` becomes the Chat function `tool_search` (renamed `tool_search_1`... when
   the user declares a function of that name), tools a `tool_search_output` loaded stay declared on every later request, the
   replayed call/output pair becomes a function call and a tool message, and a call to the function comes back as a client
@@ -2035,7 +2051,7 @@ claude/gemini/openai-response -> openai, interactions <-> openai (Chat Completio
   form, so the executor rebuilds `multipart/form-data` for the upstream (file names are not kept).
 - **Executor shaping** (`openai-compat/executor.ts`): models whose `input-modalities` list text without image get their Chat tool
   results flattened to text, relayed Claude tool-result images replaced by `[image omitted: unsupported by upstream]`
-  (`helps/openai-compat-tool-results.ts`, verified against Go by `fixturegen/compatparity`). With `support-prompt-cache-key` the
+  (`helps/openai-compat-tool-results.ts`). With `support-prompt-cache-key` the
   `prompt_cache_key` is the client's, else (Claude callers) the Claude Code agent scope, else a UUIDv5 over provider, model, source
   format and the provider session (`ProviderSessionUUID`: the WebSocket execution session, then the derived session identity).
   SEAM: the derived identity is read from `ExecutionMetadata.sessionId`, like Codex and Antigravity; the content-hash derivation of the
@@ -2234,9 +2250,10 @@ management key is not ported, and the port's per-org management keys (_Managemen
   and selection_ for the rules; `docs/ACCESS.md` for the matrix.
 - **Credentials** (`credentials-routes.ts`, `credential-entry.ts`, `credentials/field-patch.ts`): list (filters,
   pagination), upload (multipart or raw JSON + `?name=`), delete (`name`/`names`/`all`), download (the stored file,
-  tokens included; deviation from Go: only a service-token admin may call it, an email admin gets
-  `403 download_requires_service_token`: the response is the one place a stored refresh token leaves the Worker, and
-  a service token is the credential meant for scripts, see `ACCESS.md`), `models`, `status`, `fields`, `refresh`, `routing/cooldown/reset`. Credential id = file name; the
+  tokens included; deviation from Go: for a shared credential only a service token that is an org owner, or a platform admin, may call it; an email admin gets
+  `403 download_requires_service_token`; a private credential's owner may also download it; any management key gets
+  `403 download_requires_service_token`; on Commissary Cloud only platform admins may, otherwise
+  `403 download_requires_platform_admin`: the response is the one place a stored refresh token leaves the Worker, see `ACCESS.md`), `models`, `status`, `fields`, `refresh`, `routing/cooldown/reset`. Credential id = file name; the
   list holds the auth files plus the provider keys whose provider reports quota with the key itself (`source:
   "config"`, `quota/report.ts` `CONFIG_QUOTA_PROVIDERS`: OpenCode Go only; `status` toggles any config key through its
   `excluded-models`, see _Provider keys_ below). Deviation from Go, which lists no provider keys in `/auth-files` (its
@@ -2248,7 +2265,7 @@ management key is not ported, and the port's per-org management keys (_Managemen
   absent. The quota check, `models` and the cooldown reset take its `auth_index`; the file-only operations naming it
   (delete, download, `fields`, `refresh`, `status` by `name`) answer `409 config_credential`, a several-name delete
   reports that `error` for it in its `207`, and a batch answers that `error` per account.
-  Other config keys stay off the list (OpenCode Zen and the rest have no usage endpoint that takes the key). `auth_index` = `hex(HMAC-SHA256(AUTH_INDEX_KEY, "auth-index:" + id))[:16]` (`auth-index.ts`).
+  Other config keys stay off the list (OpenCode Zen and the rest have no usage endpoint that takes the key). In `global`, `auth_index` = `hex(HMAC-SHA256(AUTH_INDEX_KEY, "auth-index:" + id))[:16]`; another org uses a key derived from `AUTH_INDEX_KEY` and the org id (`orgAuthIndexer`, `auth-index.ts`).
   Deviation from Go (security): Go's index is the unsalted `sha256(seed)[:16 hex]`, and a config credential id is
   itself `kind:sha256(kind␀key␀base␀proxy␀prefix␀headers)[:12]` (`credentials/synthesize.ts`), so anyone holding
   either could confirm guessed provider keys offline and brute-force low-entropy ones (self-hosted or compat endpoints),
@@ -2452,11 +2469,11 @@ management key is not ported, and the port's per-org management keys (_Managemen
   channel's list with `PUT`/`DELETE /model-rules/aliases|exclusions/:channel` carrying the channel's revision from the
   view's `revisions` as `If-Match`; on `409` the edit is planned again once on a fresh read, and a second refusal or a
   changed entry offers a reload); Settings (`/settings`: the settings that apply on Workers in sections, Routing,
-  Retries & cooldowns, Requests & streaming, Payload rules, Images & video, Providers, Model catalog (one source field), Admin access,
-  Account refresh; one
+  Retries & cooldowns, Requests & streaming, Payload rules, Images & video, Providers, Model catalog (one source field), Account refresh,
+  Retention, Danger zone; one
   form per section whose draft is a delta of the touched fields (`apps/web/src/lib/settings.ts`), saved with
   `PATCH /settings` carrying the `revisions` of the changed settings and only the changed leaves (`null` back to the default); inputs
-  are checked and normalised as the server would (trimmed, admin emails lower-case) before sending; after a save the
+  are checked and normalised as the server would (trimmed) before sending; after a save the
   view refetches and the other sections' drafts rebase onto it, listing a changed field that moved on the server; on
   `409` the panel re-reads and re-applies the delta once, stopping with the list of fields that moved when it still does not
   apply, and a `422` lands under the field its `path` names (the message
@@ -2465,7 +2482,7 @@ management key is not ported, and the port's per-org management keys (_Managemen
   rules and account error rules are read-only there ("Set … by importing a Go config document (POST /settings/import)."; the import has no panel
   UI yet, see _Config entries_). There is no raw configuration editor (removed with its CodeMirror dependencies, ADR 0025).
   The Usage page keeps its range (24 hours, 7 days, 30 days), breakdown and filters in the
-  address (`?range=&by=&model=&provider=&account=&user=&member=&team=&failed=`, decoded per parameter by `apps/web/src/lib/usage.ts`
+  address (`?range=&area=&by=&model=&provider=&account=&user=&member=&team=&toolkit=&tool=&failed=`, decoded per parameter by `apps/web/src/lib/usage.ts`
   `readUsageSearch`, a malformed one dropped), reads `GET /observability/usage/summary`, `/series` (provider series
   summed in the browser; no principal filter, so no chart while a user filter is set) and `/records` (pages of 50
   through the `next_before` cursor); every range starts at its first bar. The shell's Refresh bumps one epoch atom
@@ -2494,8 +2511,8 @@ management key is not ported, and the port's per-org management keys (_Managemen
   `cache-control: no-store`. It stays in the management zone (`management/zones.ts` `LEGACY_PANEL_PATH`): `401`
   unauthenticated, `403` for non-admins, no CORS. The browser keeps the old `#/auth-files`-style fragment over the
   redirect, and the panel maps it on boot to the page that replaced it (`apps/web/src/lib/legacy-hash.ts`: auth files and
-  quota → `/accounts`, OAuth → `/accounts/connect`, providers → `/keys`, OAuth rule editors → `/models/rules`, config and
-  system → `/settings`, the rest → `/`).
+  quota → `/accounts`, OAuth → `/accounts/connect`, providers → `/keys`, OAuth rule editors → `/models/rules`, API keys →
+  `/api-keys`, config and system → `/settings`, the rest → `/`).
 - Deviations from Go: `/` serves the control panel (admins only) instead of the public JSON banner; cooldown `reason`s are
   limited to the quota reason / last error code; `GET /credentials` always returns JSON timestamps as RFC 3339 strings;
   `POST /credentials/quota`, `POST /credentials/quota/all`, `POST /credentials/batch` and the entries' `quota_report`
@@ -2569,16 +2586,16 @@ nothing.
   credentials). `listCredentialEntries`/`refreshCredential` add it to the entry as `quota_report`.
 - **Providers and window ids**:
 
-| Executor key      | Endpoint                                                                                                             | Window ids                                                                                                                                                         |
-| ----------------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `claude`          | `GET api.anthropic.com/api/oauth/usage` (plus `/profile` for the plan and the reset grant read, failures tolerated)  | the payload keys (`five_hour`, `seven_day`, `seven_day_opus`, …, unknown keys title-cased); dollar pools skipped; `limits[]` `weekly_scoped` → `seven_day_<model>` |
-| `codex`           | `GET chatgpt.com/backend-api/wham/usage`                                                                             | `primary`, `secondary`, `code_review_*`, `<limit>_*`; labelled from `limit_window_seconds`; plan = `plan_type`                                                     |
-| `antigravity`     | `POST …/v1internal:retrieveUserQuotaSummary` (three hosts in order)                                                  | `bucketId`, labelled "Group · bucket", `used = 1 - remainingFraction`                                                                                              |
-| `kimi`, `kimi-ai` | `GET api.kimi.com` / `api.kimi.ai` `/coding/v1/usages` (only these two hosts)                                        | `limits[]` by length (`five_hour`, …, else `limit_<n>`), `weekly` (summary), `monthly`                                                                             |
-| `xai`             | `GET cli-chat-proxy.grok.com/v1/billing` (`?format=credits` for weekly)                                              | `weekly`, `monthly`                                                                                                                                                |
-| `meta`            | `POST api.meta.ai/muse-code/key` with the `dca_token`                                                                | `window`, `weekly`                                                                                                                                                 |
-| `devin`           | `GetUserStatus` (the `devin-user-status` call)                                                                       | `daily`, `weekly` (`used = 100 - remaining`)                                                                                                                       |
-| `opencode-go`     | `GET {base}/usage` (default `opencode.ai/inference/go/v1/usage`, `Authorization: Bearer <config key>`, no redirects) | `rolling` → `five_hour` ("5-hour"), `weekly`, `monthly` (`percent` used; a status other than `ok` reads as used up)                                                |
+| Executor key      | Endpoint                                                                                                                                                                                                 | Window ids                                                                                                                                                         |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `claude`          | `GET api.anthropic.com/api/oauth/usage` (plus `/profile` for the plan and claiming organization, and a second usage call with `cedar_ember=1&skip_spend=1` for the reset grant read; failures tolerated) | the payload keys (`five_hour`, `seven_day`, `seven_day_opus`, …, unknown keys title-cased); dollar pools skipped; `limits[]` `weekly_scoped` → `seven_day_<model>` |
+| `codex`           | `GET chatgpt.com/backend-api/wham/usage`                                                                                                                                                                 | `primary`, `secondary`, `code_review_*`, `<limit>_*`; labelled from `limit_window_seconds`; plan = `plan_type`                                                     |
+| `antigravity`     | `POST …/v1internal:retrieveUserQuotaSummary` (three hosts in order)                                                                                                                                      | `bucketId`, labelled "Group · bucket", `used = 1 - remainingFraction`                                                                                              |
+| `kimi`, `kimi-ai` | `GET api.kimi.com` / `api.kimi.ai` `/coding/v1/usages` (only these two hosts)                                                                                                                            | `limits[]` by length (`five_hour`, …, else `limit_<n>`), `weekly` (summary), `monthly`                                                                             |
+| `xai`             | `GET cli-chat-proxy.grok.com/v1/billing` (`?format=credits` for weekly)                                                                                                                                  | `weekly`, `monthly`                                                                                                                                                |
+| `meta`            | `POST api.meta.ai/muse-code/key` with the `dca_token`                                                                                                                                                    | `window`, `weekly`                                                                                                                                                 |
+| `devin`           | `GetUserStatus` (the `devin-user-status` call)                                                                                                                                                           | `daily`, `weekly` (`used = 100 - remaining`)                                                                                                                       |
+| `opencode-go`     | `GET {base}/usage` (default `opencode.ai/inference/go/v1/usage`, `Authorization: Bearer <config key>`, no redirects)                                                                                     | `rolling` → `five_hour` ("5-hour"), `weekly`, `monthly` (`percent` used; a status other than `ok` reads as used up)                                                |
 
 - **Differences from the upstream panel**:
   - xAI never makes its paid-account fallback (`/v1/me` plus a real chat completion). Its billing calls send the
@@ -2732,7 +2749,7 @@ once; a 401 retry keeps the rejected attempt's failed record, a failed-over cred
   failure (one reporter holds both the detail and the failure, so Go's `StreamUsageBuffer.PublishFailure` has no
   counterpart); Go's other structured usage detail (modality, image params, cached image/audio) is deferred to #390.
   Executors feed the reporter with `publish` (latest wins, tier-only updates keep the token detail, an earlier response
-  tier survives) or `publishMerged` (events that complement each other; only the Claude reader and OpenCode Messages use it, the native Interactions stream uses `publish`). Go's int64 overflow checks
+  tier survives; Claude merges its stream events with `mergeStreamUsageDetail` before publishing, and `publishMerged` remains defined with no callers). Go's int64 overflow checks
   become safe-integer checks. Executors must use these parsers: a hand-rolled `UsageDetail` without a breakdown is
   re-derived from the raw buckets, which is wrong for Claude (reasoning inside output).
 - **`reasoning_effort`**: the Claude executor, and OpenCode's Messages path, record it from the final upstream body after
@@ -2745,9 +2762,10 @@ once; a 401 retry keeps the rejected attempt's failed record, a failed-over cred
   (`ServiceTier`, `EffectiveServiceTier`); here the one `service_tier` column holds the effective tier (no migration), and the
   tier the upstream answered with stays in `response_service_tier`. Every executor records it right after its `finalizePayload`.
 - **TTFT** (`ttft.ts` + reporter): `markFirstByte` (non-stream: effective TTFT), `recordFirstPacket` /
-  `observeTokenEvent(now, isToken)` (streams: first substantive token event, first packet as fallback). Codex streams use
-  `isResponsesTokenEvent`; OpenAI-compatible and Claude executors still mark the first response byte (hook the matching
-  `is*TokenEvent` into their stream loops to refine it).
+  `observeTokenEvent(now, isToken)` (streams: first substantive token event, first packet as fallback). Codex, xAI and Meta streams use
+  `isResponsesTokenEvent` (Meta through the shared Responses SSE reader), OpenAI-compatible Chat streams use
+  `isChatTokenEvent`, and Antigravity uses `isGeminiTokenEvent`; Claude, Kimi, Copilot, Devin and System One still mark
+  the first response byte.
 - **Persistence** (`d1.ts`, `d1-sink.ts`, `migrations/usage/0001_usage_records.sql`): table `usage_records` (primary key =
   attempt `request_id`, `trace_id` = inbound request id, raw token columns plus the `acct_*` breakdown columns,
   `exported_at` for the queue; `migrations/usage/0002_usage_sessions.sql` adds `session_id`, `parent_session_id` and `base_url`: the
@@ -3427,7 +3445,7 @@ Port of the `tiktoken-go/tokenizer` usage in `helps/token_helpers.go`, `codex_ex
   scripts, emoji, whitespace/newline/DEL fuzz, long pieces), the model -> encoding table, Claude estimates, 390 `CountTokens`
   answers of the real Go Codex/OpenAI-compat/xAI/Meta/Claude executors, and 21 stream scenarios through
   `helps.TranslateStreamWithClaudeInputTokens` (real translators plus a passthrough format for framing edge cases).
-  Tests: `tokenizer-parity`, `tokenizer-units`, `token-count-executors`, `claude-input-tokens`.
+  Tests: `packages/translation/test/tokenizer-parity.test.ts` (the BPE count corpus); the fixture also holds the model→encoding table, Claude estimates, executor token counts and stream scenarios.
 
 Deviations from Go: raw JSON segments are `JSON.stringify` output of the parsed body (Go counts raw bytes: pretty-printed tool
 schemas or `1.0` numbers sent by a client count slightly differently); Unicode property tables (`\p{L}` ...) come from V8, not
@@ -3442,7 +3460,7 @@ Ported from `antigravity_executor*.go`, `internal/translator/antigravity/*`, `in
 - **Translators** (`translator/antigravity/{gemini,openai,claude,interactions}/`, registered by `antigravity/register.ts`): gemini, openai and
   openai-response (request _envelope_ transforms: native web search depends on the resolved model info), claude and interactions -> antigravity,
   each with request, stream, non-stream (and token count) transforms, all golden-tested against Go (`corpus/antigravity-*.json`,
-  `test/translator-fixtures{,-ids}.test.ts`). `ResponseContext.alt` carries the Gemini `alt` option the Go handlers put in the context
+  `test/translator-fixtures.test.ts`). `ResponseContext.alt` carries the Gemini `alt` option the Go handlers put in the context
   (the Gemini response translator emits nothing without it; streams always use `""`). Claude clients get Gemini signatures as
   _carrier_ thinking blocks (`cpa-gemini-carrier-v1:<direction>:<kind>:<b64>`, `claude/carrier.ts`), Claude models keep R/Q-form
   signatures, and `web_search_*` tools map to native Google Search (`claude/web-search.ts`, request building and grounding -> `web_search_tool_result`
@@ -3675,8 +3693,7 @@ _SessionState Durable Object_.
 - **Grounding redirects** (`grounding.ts`): for Claude clients with typed `web_search_*` tools and Responses clients with a web search tool
   whose translated request holds `googleSearch`, `groundingChunks[].web.uri` values of
   `https://vertexaisearch.cloud.google.com/grounding-api-redirect/*` are resolved with `HEAD` (`redirect: "manual"`, the 3xx `Location` must be
-  https) before translation, in non-stream, aggregated and streamed payloads; any failure keeps the redirect URL. Verified by
-  `packages/models/test/antigravity-grounding.test.ts` (Go `antigravity_grounding_urls_test.go` scenario plus executor wiring).
+  https) before translation, in non-stream, aggregated and streamed payloads; any failure keeps the redirect URL.
 
 Deviations from Go / not ported: per-credential HTTP pools and proxies; short-cooldown state and signature persistence are KV
 (eventually consistent), not the Go home KV.
@@ -3726,8 +3743,9 @@ not a provider family. Antigravity CAQS validation checks the envelope schema, n
   `rewriteCodexOrphanDelegationInput` (`upstream.codex.orphan-delegation-compatibility` and `X-Openai-Subagent: collab_spawn`)
   downgrades orphan `codex_app` delegation outputs. The Responses handler and WebSocket frames prepare the tools once
   (`handlers/responses/codex-prepare.ts`, model list from `ModelProviders.spawnAgentSource`); executors repeat the idempotent parts
-  without the model list. Fixtures: `go run ./tools/fixturegen/multiagent` (896 combinations of client identity, flags and
-  compat over the real Go functions, `packages/models/test/fixtures/multiagent.json`).
+  without the model list. Fixtures: the executor-rewrite corpus `executor-compat.json` (written to
+  `packages/models/test/fixtures/translator-executor.json` by `go run ./tools/fixturegen/translator`: 36 cases) covers
+  Codex multi-agent v2 and orphan-delegation rewriting.
 - **`is-compat` models** (`translate.ts`): `translateRequestForExecutor` replaces every direct `registry.translateRequest` of the
   executors that Go routes through `helps.Translate*WithAPIKeyModelCompatibility` (Claude, Codex, Gemini/Vertex Interactions, Meta,
   OpenAI-compatibility, xAI; Kimi and Antigravity use it for the multi-agent rewrite only). The registry holds the `*WithCompat`
@@ -3994,7 +4012,7 @@ time and computer time, counts and decides.
   are enforced together, so the smaller amount binds. A member may not write a limit above an admin's on the same key and
   period (`422 exceeds_admin_limit`). A credential limit stores the credential's id and is named by its `auth_index` at the
   edge. Removing a member (with their API keys), deleting a team, removing a credential, removing an org toolkit and
-  disconnecting its shared credential delete the limits and counters that name them in the same call; revoking an API key leaves its limit, which no request meets any more.
+  disconnecting its shared credential delete the limits and counters that name them in the same call; revoking or expiring an API key deletes its limit and counters in the same call.
 - **Calendar** (`spend_settings`, `PATCH /spend/settings`, org admins): an IANA time zone and the first day of the week;
   `UTC` and Monday until set. A day runs from local midnight to the next local midnight (`spend/period.ts`, through
   `Intl`, so a DST day has 23 or 25 hours), a week from the first day of the week, a month from the 1st. A counter is
@@ -4120,19 +4138,20 @@ time and computer time, counts and decides.
   `cross-site`/`same-site` or `Origin` is another host; management requests of any method with a foreign `Origin` (or a
   cross-site `Sec-Fetch-Site`, unless a `GET`/`HEAD` with `Sec-Fetch-Mode: navigate` and `Sec-Fetch-Dest: document` to a
   panel page or `/management.html`: `management/zones.ts` `isPanelPagePath`; frames, `/assets` and `/v9/management*` never) too; WebSocket upgrades with a foreign `Origin`; management writes need
-  JSON (multipart for `POST /credentials`, YAML for `POST /settings/import`) or no body (415). Only the API Worker has a
+  JSON (multipart for `POST /credentials` and `POST /oauth/import`, YAML for `POST /settings/import`) or no body (415). Only the API Worker has a
   CORS middleware (`apps/api/src/http/cors.ts`); the app Worker sends no CORS headers (deviation from Go's `*` on the
   management API).
 - Implementation notes (`src/access/` of the app Worker, `apps/api/src/http/gate.ts`, `packages/auth`): each gate is a
   _global_ router middleware that matches path prefixes, normalising case, duplicate slashes and percent-encoding: the
-  API Worker's default-denies the client API (`/v1*`, `/openai/v1*`, `/backend-api/codex*`, the unprefixed
+  API Worker's default-denies the client API (`/v1*`, `/openai/v1*`, `/backend-api/codex*`, `/muse-code*`, the unprefixed
   `/chat/completions`, `/completions`, `/responses`, and `/mcp`; not toolkits' CIMD document
   `/oauth/toolkits/client.json`, which authorization servers fetch without a key, #202), the app Worker's
   `/v9/management*` and the panel (and answers a client API path 404 before authenticating anything); each provides
   `AccessPrincipal`; route layers that read it use `withAccess(...)` (the app Worker) or `behindGate(...)` (the API
   Worker) for typing. JWKS keys are cached per isolate and refreshed on unknown `kid` at most once per 30 s (no
   cross-request locks, which workerd forbids). `ACCESS_DEV_BYPASS` only applies when the request host is loopback (i.e.
-  `alchemy dev`) and is refused (warning logged once per isolate) whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is set.
+  `alchemy dev`) and is refused (warning logged once per isolate) whenever `ACCESS_TEAM_DOMAIN` or `ACCESS_AUD` is set, or
+  the deployment is Commissary Cloud (`COMMISSARY_MODE=cloud`).
 - **`@commissary/auth`** (`packages/auth`, #132): request-side authentication with two entry points,
   `authenticateClient(headers, url)` (the client API; `reauthorizeClient` authenticates it again while it runs, for a Responses WebSocket) and `authenticateManagement(headers, url, {needs, slug})` (the
   management API and the panel), each picking the Access gate (`auth/access-gate.ts`) or Commissary Cloud's
@@ -4179,8 +4198,8 @@ Workers addition, no Go counterpart (Go's single `remote-management.secret-key` 
   key's role in its org and never platform admin. `AdmissiblePrincipal` excludes it: a key is never admitted by the
   member tables, and an org-scoped address of another org answers 403. On a self-hosted Commissary the Access application
   still stands in front of the management zone, so the request must pass Access as well.
-- **Limits**: the role is at most the issuer's; a key never downloads a credential, registers or re-roles a service
-  token, or issues a key (`management_key_forbidden`); on Commissary Cloud a key of a suspended org or issuer is refused.
+- **Limits**: the role is at most the issuer's; a key never downloads a credential (`download_requires_service_token`),
+  registers or re-roles a service token, or issues a key (`management_key_forbidden`); on Commissary Cloud a key of a suspended org or issuer is refused.
 
 ## Commissary Cloud (`apps/auth`, `src/hosted/`, `auth/hosted-gate.ts`, `auth/standing.ts`)
 
@@ -4254,9 +4273,11 @@ is the Access one, unchanged, and there is no auth Worker. User docs: `docs/ACCE
   document when an admin saves its identity provider (`sso/idp.ts`).
 - **Sign-in** (`apps/auth/src/sign-in/`: `auth.ts`, `sessions.ts`, `turnstile.ts`; `http/sign-in-routes.ts`): Better
   Auth (core only, social providers GitHub and Google, account linking by verified email), mounted at `/api/auth/*` on
-  the auth host, of which the auth Worker passes only social sign-in, the providers' callbacks, `get-session`,
-  `sign-out` and its health check `ok` (the rest answers 404). An unverified email is refused; provider tokens, IP and
-  user agent are never stored (database hooks blank them). `POST /api/auth/sign-in/social` needs a Turnstile token
+  the auth host, of which the auth Worker passes only social and SSO sign-in, the social providers' callbacks, SSO
+  callbacks, SAML metadata and the SAML ACS, `get-session`, `sign-out` and its health check `ok` (the rest answers 404).
+  An unverified email is refused; provider tokens, IP and
+  user agent are never stored (database hooks blank them). Both sign-in routes (`POST /api/auth/sign-in/social` and
+  `POST /api/auth/sign-in/sso`) need a Turnstile token
   (`x-captcha-response`) solved on the app host, where the widget renders, verified against `TURNSTILE_SECRET_KEY`.
   `/api/sign-in-options` tells the sign-in page the enabled providers and the Turnstile site key. A write from any
   origin but the app host's and the auth host's own is refused (`crossSiteWrite`). The app Worker asks about the
@@ -4291,7 +4312,7 @@ is the Access one, unchanged, and there is no auth Worker. User docs: `docs/ACCE
   Commissary's, not the plugin's.
   The plugin's dependencies (samlify, xmldom, xpath) are imported lazily, but every module of the bundle is still
   compiled at Worker startup, which has a CPU time limit: `infra/bundle.ts` aliases `tldts` to a host-name stand-in
-  (`auth/sso/tldts.ts`) and the root `package.json`'s `overrides` keep one copy of xpath.
+  (`auth/sso/tldts.ts`) and the root `pnpm-workspace.yaml`'s `overrides` keep one copy of xpath.
 - **Platform-level routes**: `POST /orgs` for everyone signed in, up to the owned-org limit; `PATCH /orgs/<slug>
   {suspended}` and `GET|PATCH /people/<email>` (`people-routes.ts`) for platform admins.
 - **Downloads**: only platform admins download a stored credential (`download_requires_platform_admin`), since no
@@ -4363,7 +4384,7 @@ the package checks `isHosted` before it counts, refuses or reads anything, and i
   Polar has no customer spending cap, so Commissary enforces it (ADR 0042). The month's bill is computed from the
   counters at the rates above, above free usage, whatever the plan. A Pay-as-you-go org's request that would be billed
   (its free usage of requests is used up) and would take the bill past the cap is refused like Free's limit (one test,
-  `capRefusesNextRequest`, which the 100% notice uses too): `429 plan_limit_reached`, `Retry-After` to the first of the
+  `capRefuses`, which the 100% notice uses too): `429 plan_limit_reached`, `Retry-After` to the first of the
   next month UTC, the body's `limit` `billing_cap` and `allowed` the cap in dollars, a message that names the cap and
   links to the billing page. So the request that brings the bill to exactly the cap is served, and use within free
   usage is never refused, even at a cap of $0. A past-due org is held to Free's limits, so the cap does not apply to
@@ -4601,13 +4622,14 @@ Port of the management OAuth handlers (`auth_files_provider_oauth.go`, `auth_fil
   (the GitHub login) is the account's label, as Go's `Label`. Serving, the token refresh and the catalog: _GitHub Copilot
   provider_.
 - **Credentials** are the Go files (same keys, same names: `claude-<sha8(org|account)>-<email>.json`, `codex-<sha8(account)>-<email>-<plan>.json`,
-  `antigravity-<email>.json`, `xai-<email|sub>.json`, `copilot-<github id>.json`, `meta-<email>-<sha16>.json`, `kimi[-ai]-<ms>.json`, `devin-<user>.json`, plus
+  `antigravity-<email>.json`, `xai-<email|sub>-<sha16>.json` (or `xai-<ms>.json` when neither is present), `copilot-<github id>.json`, `meta-<email>-<sha16>.json`, `kimi[-ai]-<ms>.json`, `devin-<user>.json`, plus
   `disabled`). `record.ts` replays `saveTokenRecord`: same-name user settings are kept (never tokens), a Claude login migrates the
   legacy email/account-named file, then the file is stored through the pool (`importAuthFile` semantics) and is selectable at once.
 - **Public browser callbacks** (`/anthropic/callback`, `/codex/callback`, `/antigravity/callback`, `/callback`, `/devin/callback`;
   `public-routes.ts`) exist for users that rewrite the localhost host to the Worker. They are outside the Access admin gate, so
   they only act on the `state` of a pending _callback_ login of the route's provider and answer with a static page (no-store,
-  never containing code/state/tokens/errors); everything else is a neutral 400. The state of a login names its org
+  never containing code/state/tokens/errors): an invalid state or malformed callback is a neutral 400, a completed or
+  failed pending sign-in is a static 200 result page, and an unavailable ControlPlane is a static 503 page. The state of a login names its org
   (`orgScopedName`: `org.<org>.<hex>`, a bare state is `global`'s), so the callback asks only that org's ControlPlane.
 
 Deviations from Go: the Antigravity login uses the Go fallback client version `2.35.1` (the executor reads the polled Hub version, see
@@ -4616,7 +4638,7 @@ exchange errors include the (scrubbed) upstream status/body like Go but cap it a
 suffix (`xai-<ms>-<hex>`); Kimi stores the normalised `domain`; Claude's uTLS/ordered-header fingerprint cannot be reproduced (see
 Claude provider). `POST /v9/management/oauth/import?provider=vertex` (`models/management/oauth-import.ts`, Go `ImportVertexCredential`)
 takes a multipart service-account `file` (+ `location`, default `us-central1`), re-encodes the key as an RSA PKCS#1 PEM
-(`normalizePrivateKey`, parity with `NormalizeServiceAccountMap` in `packages/models/test/fixtures/session.json`; error texts of invalid keys
+(`normalizePrivateKey`, parity with `NormalizeServiceAccountMap`; service-account fixtures live in `packages/models/test/support/vertex.ts`; error texts of invalid keys
 differ) and stores `vertex-<project>.json` merged over an existing file. Not ported: plugin logins and the local callback forwarder (`is_webui`). Credential JSON files from the Go
 server can still be imported through management.
 
@@ -4635,7 +4657,7 @@ boundary (`boundaries/tools-imports`) and a ControlPlane part, `ToolsPart`, reac
 binding of its own is the usage database (and `CACHE`, the deployment's KV namespace, for the toolkit catalog); its state is the ControlPlane's (`TOOLS_TABLES`: `toolkits`,
 `toolkit_credentials`, `toolkit_tools`, `tool_overrides`, `toolkit_sessions`, `tool_grants`, `tool_approvals`,
 `built_in_toolkits`, `toolkit_documents`, `toolkit_schemas`, and OAuth's `toolkit_oauth_apps`, `toolkit_oauth_clients`
-and `toolkit_sign_ins`, the sandbox's `sandbox_sessions` and the browser crawls' `browser_crawls`, dropped by `wipe()`). Its view of `env` (`ToolsBindings`)
+and `toolkit_sign_ins`, the sandbox's `sandbox_sessions`, the browser crawls' `browser_crawls` and the browser sessions' `browser_sessions`, plus the browser profiles' `browser_profiles` and `browser_profile_grants` (`PROFILE_TABLES`), all dropped by `wipe()`). Its view of `env` (`ToolsBindings`)
 adds the Platform registry and the app host (`APP_DOMAIN`) for the endpoint's connect links and the callback its CIMD
 document names, the API host (`API_DOMAIN`) where toolkit sign-ins name that document, and `USAGE`, the D1 database its
 tool calls' records go into (Models' records go there too); it reaches MCP servers and HTTP APIs from the ControlPlane
@@ -4837,7 +4859,8 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
   redirects, so a key in a named header or the query never reaches another origin. Error messages never quote the URL
   or the server's body. A list is built when a toolkit is added with a credential or its first credential is connected,
   on `POST /toolkits/:id/refresh`, and by the cron task `tool-list-refresh` (every org; an org toolkit with private
-  credentials only is skipped, as no member asks). The cron builds an org's toolkits four at a time, each within 20
+  credentials only is skipped, as no member asks, and a toolkit whose list was built less than 24 hours ago waits for a
+  later run — a manual refresh bypasses that gate). The cron builds an org's toolkits four at a time, each within 20
   seconds rather than an interactive refresh's 60, so one slow server holds neither the others nor the invocation.
   A failed build keeps the last list and records why (`tool_list.error`). A tool that disappears upstream drops out; one
   already known keeps the build that first listed it (`first_seen`, a counter across builds, not a time). Each tool
@@ -5320,7 +5343,8 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
 - **Built-in toolkits** (`tools/toolkits/built-in.ts`, #212, #222, ADR 0039, ADR 0041): toolkits Commissary
   provides itself, the **browser toolkit** and the **sandbox toolkit**. Each exists exactly when the deployment has what it runs
   on: the state Worker's composition hands the Tools part the providers its env's bindings give (`new ToolsPart(ctx,
-  core, builtInProviders(env))`; a `browser` binding gives Browser Run, and the Worker Loader with the sessions'
+  core, builtInProviders(env), { ownHosts: env.OWN_HOSTS, managedApps: managedAppsOf(env), plans: () => planMeterOf(env, billingParts.get(ctx)) })`;
+  a `browser` binding gives Browser Run, and the Worker Loader with the sessions'
   namespace, which every deployment has (ADR 0043), gives Cloudflare's sandbox). Without its binding
   (`COMMISSARY_BROWSER=off`, ADR 0043) the browser toolkit is missing everywhere: not in toolkit lists, the MCP endpoint's list or calls (an unknown tool),
   the export or the grants list, and a grant naming it is refused like one of a toolkit the org lacks; nothing else
@@ -5336,9 +5360,9 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
   #224). Overrides (hide, rename, re-describe, reclassify) and grants on it are stored by its id in the usual tables,
   kept while the binding is absent and applied again when it is back. So are its approval rules (#201), which apply as
   any toolkit's: `PATCH /toolkits/browser` with `approval_rules` only, at its revision, stored in `built_in_toolkits`
-  (its revision, rules, the sandbox's network, its price per hour (the browser's per browser hour or the sandbox's per
-  computer hour, one column) and last change: it has no `toolkits` row), so its revision moves on from 1 with each
-  change of its rules. The sandbox toolkit also takes `network`, its ceiling (below); a network on the browser toolkit
+  (its revision, rules, the sandbox's network and computer flag, its price per hour (the browser's per browser hour or the
+  sandbox's per computer hour, one column) and last change: it has no `toolkits` row), so its revision moves on from 1
+  with each change of its settings (rules, sandbox ceiling or hourly price). The sandbox toolkit also takes `network`, its ceiling (below); a network on the browser toolkit
   answers `403 built_in`, on a stored one `422 invalid`. The browser toolkit also takes `browser_hour_price_micros`
   (#214), its price per browser hour (below), a whole number of micro-USD from 0 to 10^12 (`null` clears it; `422
   invalid` otherwise), shown on its view and carried by the org export; the sandbox toolkit takes
@@ -5350,7 +5374,7 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
   toolkit, org or private, named `browser` (or `sandbox`) from before the deployment had the binding is renamed once
   when the part starts with it, to the first `browser_<n>` (`sandbox_<n>`) from 2 that no toolkit of the org has, by
   `commissary` (its revision moves on). Its tools hold their full names against a stored toolkit's (they count as seen
-  first). API keys' tool scopes (ADR 0036) do not exist yet; `?toolkits=browser` narrows to it as to any toolkit.
+  first). A key's tool scope (ADR 0036) narrows built-in toolkit tools as it does any toolkit's; `?toolkits=browser` narrows to it as to any toolkit.
   - **The browser toolkit's tools** (`tools/browser/toolkit.ts`): Browser Run's stateless Quick Actions, all of class
     `read` (Commissary sets its own tools' class: `readOnlyHint`): `browser_markdown`, `browser_html`,
     `browser_screenshot`, `browser_pdf`, `browser_links`, `browser_scrape` and `browser_accessibility_tree`. Each takes a
@@ -5509,7 +5533,7 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
       call's own record carries only its price per call. The stretch is committed with the call's last storage write,
       after everything that can fail, so a call that fails before it leaves the stretch to the next call (one whose
       answer is lost after that write, in transit, is the one stretch the record holds and no limit counted). When the
-      session closes, however it closes, the object writes its usage record (`insertBrowserSessionRecord`, into
+      session closes, however it closes, the object writes its usage record (`insertSessionRecord`, into
       `USAGE`, which the state Worker binds for it): `request_id` the session's id (so it is written once), the toolkit,
       no tool and no outcome, its principal (which names the API key) and member, the browser profile it opened from
       (`browser_profile_id`, #215), `browser_ms` from opening to closing and `cost_micros` the sum of what it was
@@ -5549,9 +5573,8 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
       `@cloudflare/playwright` is pinned exactly and Dependabot leaves it out. A bump needs a manual check: capture a
       sign-in page's snapshot with the new version against the golden fixtures
       (`packages/tools/test/fixtures/sign-in-snapshot-1.3.6*.yaml`, written by hand from 1.3.6's
-      `renderAriaTree`: a password field with and without a placeholder, an iframe, a field without a ref) and run the
-      workerd canary
-      (`packages/tools/test/browser-run-sessions.test.ts`), which checks the client page still has `_snapshotForAI`.
+      `renderAriaTree`: a password field with and without a placeholder, an iframe, a field without a ref) and run
+      `packages/tools/test/unit/browser-session-masking.test.ts`, which checks the masking against them.
     - **Handoff and Live View** (#216, ADR 0039, ADR 0044, GLOSSARY "Handoff"): `browser_ask_human(sessionId,
       reason)` (`write`) asks the session's member to act in its current tab themselves, to type a password or solve a
       CAPTCHA, so the secret never reaches the model or Commissary. Its first call starts Browser Run's handoff
@@ -5814,7 +5837,7 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
     a line may have done part of its work before failing. In a session without the computer such a line runs on
     just-bash, and when it fails its result ends with a note that the computer is off (and why: the session, or the
     deployment). The rule asks the just-bash the package imports, the shell runs the one `@cloudflare/computer`
-    bundled: the `just-bash` override in the root `package.json` keeps them one version, and a unit test
+    bundled: the `just-bash` override in the root `pnpm-workspace.yaml` keeps them one version, and a unit test
     (`test/unit/sandbox-fallback.test.ts`) fails when they differ. The computer starts at a
     session's first fallback and stops after 10 idle minutes (the container's inactivity timeout, set after every
     start); the files stay in the object, so the next fallback starts a fresh computer on them. Its running time is
@@ -5847,10 +5870,12 @@ defines and always binds the browser sessions' Durable Object (#213: `BrowserSes
   deleted team takes its tool grants (`teamDeleted`), and a removed toolkit its own and its pending approvals
   (`tool_grants` and `tool_approvals` are keyed by `toolkit_id` like the other tables) and its Spend limits; org
   deletion drops the tables (`wipe()`), and Tools' org-deletion step first deletes the org's open sandbox sessions (each
-  a Durable Object of its own), then cancels the org's browser crawls that may still be running at Browser Run
-  (`purgeBrowserCrawls`), then the org's OAuth sign-ins of MCP clients on Commissary Cloud (grants and tokens in
-  `OAUTH_KV`, the one thing Tools keeps in KV; the per-isolate cache of OAuth servers in `oauth/server.ts` holds no org
-  data): its usage records go with Models' step, which deletes every usage row of the org. The cross-org suite
+  a Durable Object of its own), then deletes the org's open browser sessions and the browser and sandbox sessions'
+  usage records (`deleteOrgBrowserSessions`, each session a Durable Object), then cancels the org's browser crawls that
+  may still be running at Browser Run (`purgeBrowserCrawls`), then the org's OAuth sign-ins of MCP clients on Commissary
+  Cloud (grants and tokens in `OAUTH_KV`, the one thing Tools keeps in KV; the per-isolate cache of OAuth servers in
+  `oauth/server.ts` holds no org data): the remaining usage records go with Models' step, which deletes every usage row of
+  the org. The cross-org suite
   (`apps/app/test/org-isolation.test.ts`) checks that one org's toolkits are neither listed nor reached by id from
   another, that its tool grants and OAuth apps are its own, that a sign-in's state reads only in its org, that a call
   goes on in its own org's upstream session, that a member finds only their own org's pending approvals, and that a

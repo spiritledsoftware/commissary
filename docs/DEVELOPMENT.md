@@ -67,8 +67,9 @@ not in the Workers' `Env`. One Models reads also goes into `ModelsBindings` (`pa
 and the Models test Worker's bindings (`packages/models/vitest.config.ts`; its `test/env.d.ts` follows `ModelsBindings`,
 `StateObjectEnv` and `AuthBindings`); one Billing reads, into `BillingBindings` (`packages/billing/src/env.ts`) and the
 Billing test Worker's (`packages/billing/vitest.config.ts`, `test/env.d.ts`), and in each Worker that serves a surface
-Billing guards (`apps/api` today) in its `src/env.d.ts` and `vitest.config.ts`. Tools reads `CONTROL_PLANE`, `PLATFORM`,
-`APP_DOMAIN` and `USAGE` (`ToolsBindings`, `packages/tools/src/env.ts`); one it comes to read goes there and
+Billing guards (`apps/api` and `apps/app` today) in its `src/env.d.ts` and `vitest.config.ts`. Tools reads its bindings
+through `ToolsBindings` (`packages/tools/src/env.ts`: `CONTROL_PLANE`, `PLATFORM`, `APP_DOMAIN`, `API_DOMAIN`, `USAGE`,
+`CACHE`, `COMMISSARY_MODE`, `OAUTH_KV`, `MCP_OAUTH_ISSUER` and `MCP_OAUTH_RESOURCE`); one it comes to read goes there and
 into `packages/tools/vitest.config.ts` the same way. Its ControlPlane part reads the optional `BROWSER` (Browser Run,
 #212) from the state Worker's env (`ToolsPartEnv`, which `apps/state/src/env.d.ts` includes), as the Models part reads
 `ModelsPartEnv`; the app Worker binds it too, for `/me` only (`AppBindings`). No test config binds it: the Tools test
@@ -235,10 +236,11 @@ are not one atomic step across the reset, as a Spend charge is not either.
   `./testing` serves fake MCP servers to the Worker's tests (`fakeMcpServer`, `serveFakeMcpServers`), the browser
   sessions' object over a fake provider's browsers (`FakeBrowserSession`, `browserSessionStub`), and Tools' usage
   writers (`insertToolCallRecord`, `insertSessionRecord`), with which other tests seed tool calls' records. `browser` holds the browser toolkit (#212) and its sessions (#213), `sandbox` the sandbox toolkit (#222),
-  `catalog` the toolkit catalog (#207); one more export serves Node.js code, `./integrations-sh` (the integrations.sh
-  trim, for `tools/sync-integrations-sh-catalog.ts`). It reads its bindings through `ToolsEnv` (`CONTROL_PLANE`,
-  `PLATFORM`, `APP_DOMAIN`, `USAGE`, the usage database its tool calls' records go into, and `CACHE`, where the toolkit
-  catalog's refreshed registry is kept) and may import `@commissary/state`, `auth`, `contract`, `core`, `effect` and the runtime
+  `catalog` the toolkit catalog (#207); two more exports serve Node.js code: `./integrations-sh` (the integrations.sh
+  trim) and `./integrations-sh-credentials` (its v3 credentials), both for `tools/sync-integrations-sh-catalog.ts`. It
+  reads its bindings through `ToolsEnv` (`ToolsBindings`: `CONTROL_PLANE`, `PLATFORM`, `APP_DOMAIN`, `API_DOMAIN`, `USAGE`,
+  the usage database its tool calls' records go into, `CACHE`, where the toolkit catalog's refreshed registry is kept,
+  and `COMMISSARY_MODE`, `OAUTH_KV`, `MCP_OAUTH_ISSUER` and `MCP_OAUTH_RESOURCE` for Commissary Cloud's OAuth server) and may import `@commissary/state`, `auth`, `contract`, `core`, `effect` and the runtime
   modules `tools/oxlint/boundaries` lists, and `@commissary/billing`'s `./api` only (`PlanMeter`, which counts tool
   calls, browser and computer time on Commissary Cloud, and `planRefusalText`); nothing from `apps/` or Models. The MCP
   endpoint reads `BillingEnv` too, to word a plan's refusal (the API Worker's context provides it).
@@ -260,7 +262,8 @@ are not one atomic step across the reset, as a Spend charge is not either.
   `src/http/management.ts` (the management replies and the text, query and `If-Match` readers, `handled`),
   `src/http/route-services.ts` and `src/execution-context.ts` (`WorkerExecutionContext` over a structural
   `InvocationContext`, so core needs no Workers types, and `holdInvocation`), `src/area.ts` (what an area hands the
-  Workers: `ScheduledTask`, `OrgDeletionStep`), all behind the one export `.`. It may
+  Workers: `ScheduledTask`, `OrgDeletionStep`), all behind the export `.` (and `./computer` for the computer-image
+  constants). It may
   import `effect` and `node:crypto` only: no bindings, no Workers APIs, no other workspace package. The per-request
   context (`requestContext`, `src/worker-env.ts`) stays in the Worker, which provides its env views; the ControlPlane
   stubs (`controlPlaneOf`, `controlPlane`) and the JSON body readers `bodyJson`/`bodyObject` (they return
@@ -284,8 +287,8 @@ are not one atomic step across the reset, as a Spend charge is not either.
 - `packages/translation` (`@commissary/translation`): pure sync translation. `src/translator` (the `TranslatorRegistry`
   and one directory per format pair), `src/thinking`, `src/signature`, `src/tokenizer` and `src/sse.ts` are internal
   modules behind the exports `.` (the registry, the built-in translators, the model lookup, the summary hooks and the
-  translator helpers the executors reuse), `./thinking`, `./signature`, `./tokenizer`, `./formats`, `./sse` and
-  `./testing`. It may import `effect`, `@commissary/json` and `node:crypto` only: no Workers APIs, no other workspace
+  translator helpers the executors reuse), `./thinking`, `./signature`, `./tokenizer`, `./formats`, `./sse`,
+  `./systemone` and `./testing`. It may import `effect`, `@commissary/json` and `node:crypto` only: no Workers APIs, no other workspace
   package. Executors install the attempt's model lookup and signature cache around each synchronous translator call
   (`withModelInfoLookup`, `withSignatureContext`); the `CACHE` KV store of signatures is Models'
   (`packages/models/src/signature/store.ts`).
@@ -327,7 +330,8 @@ and `/models` endpoints"). Three things are checked in under `packages/models/sr
 
 - `models-dev.json`: the trimmed models.dev snapshot a fresh deploy starts from. `pnpm run catalog:sync` regenerates it from
   `https://models.dev/api.json` (or a URL or saved file given as argument); syncing a trimmed file rewrites it unchanged.
-  A deployed Worker refreshes its own copy every 3 hours and from the Models page ("Refresh catalog").
+  A deployed Worker's cron runs every 3 hours and re-fetches when the stored copy is at least 12 hours old; the Models
+  page ("Refresh catalog") refreshes at once.
 - `additions.json`: what models.dev lacks (models it does not list, facts such as `thinking.dynamicAllowed`, Codex plans,
   `include`/`exclude` patterns). Edited by hand; the format and precedence ("an addition only fills gaps") are in the header
   of `packages/models/src/registry/catalog-additions.ts`. A wrong value for a model models.dev lists is fixed at models.dev, not overridden here.
@@ -438,14 +442,14 @@ stays with that Worker.
 - **Runs.** `pnpm run test` (`tools/test.sh`) runs every package's `test` script (`vp test run`) through `vp run`,
   uncached (a cached task runs without the budget's variables below, "Workspace and tasks"). `pnpm run test --shard=N/3`
   (CI's three jobs) shards every package's run; one package: `pnpm --dir <package dir> exec vp test run [file]`.
-- **Local test budget.** An unbudgeted run (10 packages at once, each Vitest with its default of one worker per core
+- **Local test budget.** An unbudgeted run (12 packages at once, each Vitest with its default of one worker per core
   less one, and many of the workers a workerd process, a Miniflare each, `@cloudflare/vitest-plugin`) starts dozens of
   heavy processes. Locally `pnpm run test` runs `vp run`
   with `--concurrency-limit $COMMISSARY_TEST_PACKAGES` (default 2), and every `vitest.config.ts` sets `test.maxWorkers` to
   `testWorkers()` (`tools/vitest/test-workers.ts`; the Node.js packages through `nodePackageTests`): `COMMISSARY_TEST_WORKERS`
   if set, else the cores divided by `COMMISSARY_TEST_PACKAGES` (at least 1), so packages at once × workers each stays
-  near the core count (8 cores: 2 × 4). With `CI` set (GitHub Actions) 10 packages test at once and `testWorkers()`
-  is `undefined`, so Vitest keeps its own. Tune it on the command line, e.g. `COMMISSARY_TEST_PACKAGES=1 pnpm run test` for the
+  near the core count (8 cores: 2 × 4). With `CI` set (GitHub Actions) the concurrency limit is 3 packages at once
+  (unless `COMMISSARY_TEST_PACKAGES` is set) and `testWorkers()` is `undefined`, so Vitest keeps its own. Tune it on the command line, e.g. `COMMISSARY_TEST_PACKAGES=1 pnpm run test` for the
   lightest run (one package, all cores) or `COMMISSARY_TEST_WORKERS=1 pnpm run test`. A package run on its own
   (`pnpm --dir <package dir> run test`, or `vp test run` there) takes the budget as if two packages ran. Vitest's own `VITEST_MAX_WORKERS`, if set, beats the config. A new `vitest.config.ts` sets `maxWorkers: testWorkers()` too.
 - **Cross-org suite** (ADR 0044). `apps/app/test/org-isolation.test.ts` writes the same names (credential, key, session
@@ -455,7 +459,7 @@ stays with that Worker.
   auth Worker's standings), D1 usage through
   every query the management API exposes (records, summary, series, unpriced models, the export queue, private records,
   the credential filter), and the ControlPlane addressed by org slug (also after a rename) and by API key prefix.
-  **Each new store (tool calls, approvals, runs, sandbox and browser sessions, profiles) adds one `storeCase(...)` line
+  **Each new store (tool calls, approvals, sandbox and browser sessions, profiles) adds one `storeCase(...)` line
   to `STORES` in that file** (`write` and `read` of one name, `test/support/org-isolation.ts`), in the same PR that
   adds the store.
 - **Counts.** Tests move with the code they cover, none are dropped: a PR that moves tests lists the counts per project

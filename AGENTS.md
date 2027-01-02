@@ -42,7 +42,7 @@ Effect v4 APIs differ from Effect 3.
 ## Reference repositories
 
 The `pnpm install` command materializes these read-only references in `.repos/`.
-`pnpm install` also fast-forwards them each time it runs (its `prepare` script); `pnpm run repos:sync` (`./tools/sync-reference-repos.sh`) refreshes them alone.
+`pnpm install` also fast-forwards them each time it runs (its `prepare` script, skipped when `CI` is set); `pnpm run repos:sync` (`./tools/sync-reference-repos.sh`) refreshes them alone (run it in CI where needed).
 
 | Repository                                                                                                          | Path                                     | Useful for                                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------------------------------------------------------------------------------------- | ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

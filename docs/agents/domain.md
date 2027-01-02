@@ -17,7 +17,8 @@ If any of these files don't exist, **proceed silently**. Don't flag their absenc
 ├── docs/adr/
 │   ├── 0001-<decision>.md
 │   └── 0002-<decision>.md
-└── src/
+├── apps/
+└── packages/
 ```
 
 ## Use the glossary's vocabulary
