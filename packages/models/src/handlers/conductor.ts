@@ -617,7 +617,7 @@ export const conduct = <T, R>(
           if (creditsQueue === undefined) {
             const known: Array<PickResult> = [];
             const unknown: Array<PickResult> = [];
-            const excluded: string[] = [];
+            const excluded: string[] = [...(prepared.excludedIds ?? [])];
 
             while (true) {
               const candidate = yield* pickNext(excluded);

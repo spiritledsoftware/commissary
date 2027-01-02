@@ -544,10 +544,11 @@ export const makeAntigravityExecutor = (
     agent: string,
   ): Effect.Effect<void, never, HttpClient.HttpClient> =>
     Effect.gen(function* () {
-      const { context, state, creditsScope } = attempt;
+      const { context, state, creditsScope, waitUntil } = attempt;
 
       // Disabled credentials are never picked (Go `isAntigravityAuthDisabled` guards its background task instead).
-      if (!creditsEnabled(context.config) || coolingDisabled(context)) return;
+      if (waitUntil === undefined || !creditsEnabled(context.config) || coolingDisabled(context))
+        return;
       const now = yield* Clock.currentTimeMillis;
 
       const known = yield* Effect.promise(() => state.credits(creditsScope));
@@ -569,7 +570,7 @@ export const makeAntigravityExecutor = (
           armTosPause(context.config, context.credential.id, env, attempt.org, violation),
       ).pipe(Effect.provideService(HttpClient.HttpClient, client));
 
-      if (attempt.waitUntil !== undefined) attempt.waitUntil(Effect.runPromise(probe));
+      waitUntil(Effect.runPromise(probe));
     });
 
   /** Request preparation shared by generate, stream and aggregate modes (`Execute`/`ExecuteStream`). */

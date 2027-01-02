@@ -4,7 +4,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vite-plus/test";
 import type { JsonObject } from "@commissary/json";
 import type { Config } from "../src/config/schema.ts";
-import { normalizeCchInput } from "../src/executor/claude/signing.ts";
+import { normalizeCchInput, serializeAndSign } from "../src/executor/claude/signing.ts";
 import { xxh64 } from "../src/executor/claude/xxhash64.ts";
 import { oauthPipeline, type Harness } from "./support/claude-oauth.ts";
 import {
@@ -321,6 +321,18 @@ describe("Claude OAuth pipeline (cloaking, CCH signing & error classification)",
     const cch = /cch=([0-9a-f]{5});/.exec(call.body)![1]!;
     expect(cch).not.toBe("00000");
     expect(cch).toBe(computeCch(call.body));
+
+    // Claude Code 2.1.220 parity (Go: claude_signing_test.go): trailing consecutive excluded dispatch
+    // members intentionally keep the preceding comma in the hash view, while the wire body stays valid JSON.
+    expect(normalizeCchInput('{"keep":1,"max_tokens":1,"fallbacks":[]}')).toBe('{"keep":1,}');
+
+    const vector = JSON.parse(
+      '{"model":"model-a","messages":[{"role":"user","content":[{"type":"text","text":"x"}]}],"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.220.test; cc_entrypoint=sdk-cli; cch=00000;"},{"type":"text","text":"system-x"}],"tools":[],"metadata":{"user_id":"meta-x","max_tokens":999,"fallbacks":[{"model":"fallback-model"}]},"max_tokens":1,"thinking":{"type":"adaptive","display":"omitted"},"context_management":{"edits":[{"type":"clear_thinking_20251015","keep":"all"}]},"output_config":{"effort":"high"},"stream":true}',
+    ) as JsonObject;
+
+    const signed = serializeAndSign(vector, true);
+    expect(() => JSON.parse(signed)).not.toThrow();
+    expect(/cch=([0-9a-f]{5});/.exec(signed)?.[1]).toBe("4589b");
   });
 
   it("classifies 401 and unified 429 reset headers as credential-scoped with retryAfterMs", async () => {
