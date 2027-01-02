@@ -33,7 +33,6 @@ interface ToolCallAccumulator {
 export interface ClaudeStreamParams {
   messageId: string;
   model: string;
-  createdAt: number;
   toolNameMap: NameMap;
   toolNameMapResolved: boolean;
   /** True once at least one tool_use content_block_start has been emitted on the wire. */
@@ -64,7 +63,6 @@ export interface ClaudeStreamParams {
 const newParams = (): ClaudeStreamParams => ({
   messageId: "",
   model: "",
-  createdAt: 0,
   toolNameMap: undefined,
   toolNameMapResolved: false,
   sawToolCall: false,
@@ -643,8 +641,6 @@ const convertOpenAIStreamingChunkToAnthropic = (
   if (param.messageId === "") param.messageId = getStr(root, "id");
 
   if (param.model === "") param.model = getStr(root, "model");
-
-  if (param.createdAt === 0) param.createdAt = asInt(get(root, "created"));
 
   const delta = get(root, "choices.0.delta");
 

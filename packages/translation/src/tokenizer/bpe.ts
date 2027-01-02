@@ -248,7 +248,7 @@ const mergeCountHeap = (vocab: Map<string, number>, piece: string): number => {
 
 export class BpeCodec {
   readonly #vocabularyData: ArrayBuffer;
-  readonly #pattern: RegExp;
+  readonly #patternSource: string;
   #vocabulary: Map<string, number> | undefined;
 
   constructor(
@@ -257,7 +257,7 @@ export class BpeCodec {
     pattern: RegExp,
   ) {
     this.#vocabularyData = vocabularyData;
-    this.#pattern = new RegExp(pattern.source, "gu");
+    this.#patternSource = pattern.source;
   }
 
   /** Whether the vocabulary has been parsed (it is built on the first `count`). */
@@ -275,7 +275,7 @@ export class BpeCodec {
   count(text: string): number {
     if (text === "") return 0;
     const vocab = this.#vocab();
-    const pattern = new RegExp(this.#pattern.source, "gu");
+    const pattern = new RegExp(this.#patternSource, "gu");
     let tokens = 0;
 
     for (let match = pattern.exec(text); match !== null; match = pattern.exec(text)) {

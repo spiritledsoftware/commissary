@@ -24,9 +24,7 @@ interface State {
   blockIndex: number;
   sawToolCall: boolean;
   completed: boolean;
-  stopped: boolean;
   done: boolean;
-  stepTypes: Map<number, string>;
   toolNames: Map<number, string>;
   toolIds: Map<number, string>;
   toolSignatures: Map<number, string>;
@@ -41,9 +39,7 @@ const newState = (model: string): State => ({
   blockIndex: 0,
   sawToolCall: false,
   completed: false,
-  stopped: false,
   done: false,
-  stepTypes: new Map(),
   toolNames: new Map(),
   toolIds: new Map(),
   toolSignatures: new Map(),
@@ -199,7 +195,6 @@ const stepStart = (root: Json, st: State): string[] => {
   const index = asInt(get(root, "index"));
   const step = get(root, "step");
   const stepType = str(get(step, "type"));
-  st.stepTypes.set(index, stepType);
 
   switch (stepType) {
     case "function_call":
@@ -417,11 +412,7 @@ const appendMessageStop = (out: string[], st: State): string[] => {
 
   if (!st.completed) out = appendMessageDelta(out, undefined, st);
 
-  if (!st.stopped) {
-    out = [...out, event("message_stop", `{"type":"message_stop"}`)];
-    st.stopped = true;
-  }
-
+  out = [...out, event("message_stop", `{"type":"message_stop"}`)];
   st.done = true;
 
   return out;

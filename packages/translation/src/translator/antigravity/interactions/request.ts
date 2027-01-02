@@ -1019,9 +1019,6 @@ export const convertInteractionsRequestToAntigravity = (
   // A multipart user turn arrives as consecutive user steps: they go upstream as one turn (CLIProxyAPI 0e981b9f).
   set(out, "request.contents", mergeAdjacentGeminiUserContents(items));
   copyTools(out, root, nameMap);
-
-  if (get(out, "request.toolConfig.functionCallingConfig.mode") === "NONE")
-    del(out, "request.tools");
   rewriteFunctionNames(out, nameMap);
   attachDefaultSafetySettings(out, "request.safetySettings");
   normalizeAntigravityRequest(out);

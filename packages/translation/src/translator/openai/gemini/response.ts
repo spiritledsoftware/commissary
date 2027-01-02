@@ -36,8 +36,6 @@ const openAIToolCallThoughtSignature = (toolCall: Json | undefined): string =>
 interface GeminiStreamParams {
   toolCallsAccumulator: Map<number, ToolCallAccumulator> | undefined;
   contentAccumulatorLength: number;
-  /** Never set to true by the Go code, so the role-only chunk branch is unreachable (kept for parity). */
-  isFirstChunk: boolean;
 }
 
 /** `mapOpenAIFinishReasonToGemini`. */
@@ -473,7 +471,6 @@ export const convertOpenAIResponseToGemini = (
     state.value = {
       toolCallsAccumulator: undefined,
       contentAccumulatorLength: 0,
-      isFirstChunk: false,
     } satisfies GeminiStreamParams;
   }
 
@@ -522,16 +519,6 @@ export const convertOpenAIResponseToGemini = (
     const baseJson = JSON.stringify(base.out);
     let template: JsonObject = JSON.parse(baseJson);
     const delta = get(choice, "delta");
-
-    const role = get(delta, "role");
-
-    if (role !== undefined && param.isFirstChunk) {
-      if (str(role) === "assistant") templateContent(template).role = "model";
-      param.isFirstChunk = false;
-      results.push(JSON.stringify(template));
-      continue;
-    }
-
     const chunkOutputs: string[] = [];
 
     for (const reasoningText of collectReasoningTexts(delta)) {

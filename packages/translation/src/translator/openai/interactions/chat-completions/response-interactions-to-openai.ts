@@ -8,7 +8,7 @@ import { asInt, get, type Json, type JsonObject } from "@commissary/json";
 import type { ResponseContext, ResponseTransform } from "../../../registry.ts";
 import { antigravityUpstreamToolNameToClient } from "../../common/antigravity-tools.ts";
 import { interactionsUsage } from "../../../common/interactions-usage.ts";
-import { getStr, isArr, raw } from "../../common/read.ts";
+import { getStr, isArr } from "../../common/read.ts";
 import {
   firstNonEmpty,
   isAntigravityModel,
@@ -26,11 +26,8 @@ interface InteractionsToOpenAIChatState {
   started: boolean;
   completed: boolean;
   sawToolCall: boolean;
-  stepTypes: Map<number, string>;
   toolIds: Map<number, string>;
   toolNames: Map<number, string>;
-  toolArguments: Map<number, string>;
-  textByStepIndex: Map<number, string>;
   toolCallIndexByStep: Map<number, number>;
   nextToolCallIndex: number;
 }
@@ -251,7 +248,6 @@ const stepStartToOpenAIChat = (
   const index = asInt(get(root, "index"));
   const step = get(root, "step");
   const stepType = getStr(step, "type");
-  st.stepTypes.set(index, stepType);
 
   if (stepType !== "function_call") return out;
   st.sawToolCall = true;
@@ -273,13 +269,6 @@ const stepStartToOpenAIChat = (
   if (isAntigravityModel(modelName) || isAntigravityModel(st.model))
     name = antigravityUpstreamToolNameToClient(name);
   st.toolNames.set(index, name);
-
-  if (!st.toolArguments.has(index)) st.toolArguments.set(index, "");
-  const args = get(step, "arguments");
-
-  if (args !== undefined && raw(args).trim() !== "{}") {
-    st.toolArguments.set(index, (st.toolArguments.get(index) ?? "") + jsonStringValue(args, "{}"));
-  }
 
   out.push(toolCallStartChunk(st, index));
 
@@ -304,7 +293,6 @@ const stepDeltaToOpenAIChat = (root: Json, st: InteractionsToOpenAIChatState): J
 
     case "arguments_delta": {
       const args = getStr(delta, "arguments");
-      st.toolArguments.set(index, (st.toolArguments.get(index) ?? "") + args);
       out.push(toolCallArgumentsChunk(st, index, args));
 
       return out;
@@ -314,7 +302,6 @@ const stepDeltaToOpenAIChat = (root: Json, st: InteractionsToOpenAIChatState): J
       const text = getStr(delta, "text");
 
       if (text === "") return out;
-      st.textByStepIndex.set(index, (st.textByStepIndex.get(index) ?? "") + text);
       out.push(deltaChunk(st, "content", text));
 
       return out;
@@ -330,11 +317,8 @@ const newState = (modelName: string): InteractionsToOpenAIChatState => ({
   started: false,
   completed: false,
   sawToolCall: false,
-  stepTypes: new Map(),
   toolIds: new Map(),
   toolNames: new Map(),
-  toolArguments: new Map(),
-  textByStepIndex: new Map(),
   toolCallIndexByStep: new Map(),
   nextToolCallIndex: 0,
 });

@@ -19,7 +19,6 @@ interface State {
   usageRaw: JsonObject | undefined;
   stepIndex: number;
   activeStepIndex: number;
-  activeStepType: string;
   activeStepOpen: boolean;
   currentStepByIndex: Map<number, string>;
   toolNames: Map<number, string>;
@@ -38,7 +37,6 @@ const newState = (model: string): State => ({
   usageRaw: undefined,
   stepIndex: 0,
   activeStepIndex: 0,
-  activeStepType: "",
   activeStepOpen: false,
   currentStepByIndex: new Map(),
   toolNames: new Map(),
@@ -249,7 +247,7 @@ const blockStart = (modelName: string, root: Json | undefined, st: State): strin
       st.toolArgs.set(index, JSON.stringify(input));
   }
 
-  return appendStepStart(out, st, stepType, blockToStartStep(block, stepType));
+  return appendStepStart(out, st, blockToStartStep(block, stepType));
 };
 
 const blockDelta = (modelName: string, root: Json | undefined, st: State): string[] => {
@@ -261,7 +259,7 @@ const blockDelta = (modelName: string, root: Json | undefined, st: State): strin
     const derived = deltaStepType(str(get(delta, "type")));
     let out = appendCreated([], st, modelName);
     out = appendStepStop(out, st);
-    out = appendStepStart(out, st, derived, { type: derived });
+    out = appendStepStart(out, st, { type: derived });
     st.currentStepByIndex.set(index, derived);
 
     return appendDelta(out, st, delta, index);
@@ -270,7 +268,7 @@ const blockDelta = (modelName: string, root: Json | undefined, st: State): strin
   if (!st.activeStepOpen || st.activeStepIndex !== index) {
     let out = appendCreated([], st, modelName);
     out = appendStepStop(out, st);
-    out = appendStepStart(out, st, stepType, knownIndexStep(stepType, index, st));
+    out = appendStepStart(out, st, knownIndexStep(stepType, index, st));
 
     return appendDelta(out, st, delta, index);
   }
@@ -531,14 +529,8 @@ const appendStatusUpdate = (out: string[], st: State): string[] => {
   return out;
 };
 
-const appendStepStart = (
-  out: string[],
-  st: State,
-  stepType: string,
-  step: JsonObject,
-): string[] => {
+const appendStepStart = (out: string[], st: State, step: JsonObject): string[] => {
   st.activeStepIndex = st.stepIndex;
-  st.activeStepType = stepType;
   st.activeStepOpen = true;
   out.push(
     sseEventData("step.start", { index: st.activeStepIndex, step, event_type: "step.start" }),
@@ -575,7 +567,6 @@ const appendStepStop = (out: string[], st: State): string[] => {
   if (!st.activeStepOpen) return out;
   out.push(sseEventData("step.stop", { index: st.activeStepIndex, event_type: "step.stop" }));
   st.activeStepOpen = false;
-  st.activeStepType = "";
   st.stepIndex++;
 
   return out;

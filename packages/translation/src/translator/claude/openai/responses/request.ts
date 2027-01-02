@@ -679,7 +679,6 @@ const convertRequest = (
   // Every system-level item not emitted as an in-place turn (leading ones, ineligible ones and queued ones no user
   // message followed) becomes a top-level block in source order; the structured-output instruction stays last.
   for (const entry of systemEntries) if (!entry.emitted) systemBlocks.push(...entry.blocks);
-  pendingSystemEntries = [];
   const formatResult = first(get(root, "text.format"), get(root, "response_format"));
   const formatInstruction = applyClaudeStructuredOutput(out, modelName, formatResult);
 

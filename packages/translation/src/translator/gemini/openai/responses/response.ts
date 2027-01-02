@@ -166,17 +166,13 @@ interface StreamState extends EvidenceState {
   webSearchDone: boolean;
   webSearchIndex: number;
   webSearchItemId: string;
-  webSearchDoneItem: Json | undefined;
   webSearchQuery: string;
   webSearchQueries: string[];
   webSearchSources: Json[];
-  webSearchAnnotations: Json[];
-  webSearchAnnotationsAttached: boolean;
   webSearchBufferedDeltas: string[];
   webSearchBufferedParts: BufferedPart[];
   rawGroundingMetadata: Json | undefined;
   partMappings: GeminiPartMapping[];
-  streamPartIndex: number;
   currentLogicalPartIndex: number;
   currentPartKind: string;
   hasSeenFirstPart: boolean;
@@ -236,17 +232,13 @@ const newState = (
   webSearchDone: false,
   webSearchIndex: 0,
   webSearchItemId: "",
-  webSearchDoneItem: undefined,
   webSearchQuery: "",
   webSearchQueries: [],
   webSearchSources: [],
-  webSearchAnnotations: [],
-  webSearchAnnotationsAttached: false,
   webSearchBufferedDeltas: [],
   webSearchBufferedParts: [],
   rawGroundingMetadata: undefined,
   partMappings: [],
-  streamPartIndex: 0,
   currentLogicalPartIndex: 0,
   currentPartKind: "",
   hasSeenFirstPart: false,
@@ -402,7 +394,6 @@ export const convertGeminiResponseToOpenAIResponses = (
       st.webSearchSources,
     );
 
-    st.webSearchDoneItem = doneItem;
     emit("response.output_item.done", {
       type: "response.output_item.done",
       sequence_number: nextSeq(),
@@ -675,8 +666,6 @@ export const convertGeminiResponseToOpenAIResponses = (
         // SAFETY: the guard above checked that the entry exists and is non-empty.
         msgCitations = byMessage.get(0) as Json[];
       }
-
-      st.webSearchAnnotations = msgCitations;
     }
 
     emitNewCitationAnnotations(st.msgIndex, st.currentMsgId, msgCitations);
@@ -698,7 +687,6 @@ export const convertGeminiResponseToOpenAIResponses = (
       part: { type: "output_text", annotations: msgCitations, logprobs: [], text: fullText },
     });
 
-    if (msgCitations.length > 0) st.webSearchAnnotationsAttached = true;
     emit("response.output_item.done", {
       type: "response.output_item.done",
       sequence_number: nextSeq(),
@@ -929,17 +917,6 @@ export const convertGeminiResponseToOpenAIResponses = (
 
     if (sources.length > 0) st.webSearchSources = sources;
 
-    // Function calls, thoughts, or signature boundaries may finalize the search item before later grounding frames
-    // arrive: keep the cached completed item aligned with the latest queries and sources.
-    if (st.webSearchDone) {
-      st.webSearchDoneItem = buildResponsesWebSearchCallItem(
-        st.webSearchItemId,
-        st.webSearchQuery,
-        st.webSearchQueries,
-        st.webSearchSources,
-      );
-    }
-
     if (!st.webSearchOpened && hasValidWebGrounding(merged)) openWebSearch();
     emitLateCitations();
   }
@@ -1004,8 +981,6 @@ export const convertGeminiResponseToOpenAIResponses = (
 
       currentPartIndex = st.currentLogicalPartIndex;
     }
-
-    st.streamPartIndex = currentPartIndex;
 
     if (functionCall !== undefined && st.pendingReasoningSignature !== "") {
       if (signature === "")
@@ -1541,85 +1516,6 @@ export const convertGeminiResponseToOpenAIResponses = (
     finalizeWebSearch();
     finalizeReasoning();
     finalizeMessage();
-
-    // Close function calls in output order.
-    for (const idx of [...st.funcArgsBuf.keys()].toSorted((a, b) => a - b)) {
-      if (st.funcDone.get(idx) === true) continue;
-      const callId = st.funcCallIds.get(idx) ?? "";
-
-      if (st.funcToolSearch.get(idx) === true) {
-        const buffered = st.funcArgsBuf.get(idx) ?? "";
-        emit("response.output_item.done", {
-          type: "response.output_item.done",
-          sequence_number: nextSeq(),
-          output_index: idx,
-          item: buildToolSearchCallItem(callId, status, buffered.length > 0 ? buffered : "{}"),
-        });
-      } else if (st.funcCustom.get(idx) === true) {
-        const inputStr = st.funcInputBuf.get(idx) ?? "";
-        emit("response.custom_tool_call_input.done", {
-          type: "response.custom_tool_call_input.done",
-          sequence_number: nextSeq(),
-          item_id: `ctc_${callId}`,
-          output_index: idx,
-          input: inputStr,
-        });
-
-        const itemDone: JsonObject = {
-          id: `ctc_${callId}`,
-          type: "custom_tool_call",
-          status: "completed",
-          input: inputStr,
-          call_id: callId,
-          name: "",
-        };
-
-        setToolCallIdentity(
-          itemDone,
-          st.funcNames.get(idx) ?? "",
-          st.funcNamespaces.get(idx) ?? "",
-        );
-        emit("response.output_item.done", {
-          type: "response.output_item.done",
-          sequence_number: nextSeq(),
-          output_index: idx,
-          item: itemDone,
-        });
-      } else {
-        const buffered = st.funcArgsBuf.get(idx) ?? "";
-        const args = buffered.length > 0 ? buffered : "{}";
-        emit("response.function_call_arguments.done", {
-          type: "response.function_call_arguments.done",
-          sequence_number: nextSeq(),
-          item_id: `fc_${callId}`,
-          output_index: idx,
-          arguments: args,
-        });
-
-        const itemDone: JsonObject = {
-          id: `fc_${callId}`,
-          type: "function_call",
-          status: "completed",
-          arguments: args,
-          call_id: callId,
-          name: "",
-        };
-
-        setToolCallIdentity(
-          itemDone,
-          st.funcNames.get(idx) ?? "",
-          st.funcNamespaces.get(idx) ?? "",
-        );
-        emit("response.output_item.done", {
-          type: "response.output_item.done",
-          sequence_number: nextSeq(),
-          output_index: idx,
-          item: itemDone,
-        });
-      }
-
-      st.funcDone.set(idx, true);
-    }
 
     // Terminal response with the aggregated outputs and request echo fields.
     const response: JsonObject = {
