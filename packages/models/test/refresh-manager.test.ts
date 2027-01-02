@@ -305,5 +305,55 @@ describe("RefreshManager", () => {
         ok(await vertex.manager.ensureFresh("vertex-a.json")).credential.metadata.access_token,
       ).toBe("ya29.2");
     });
+
+    it("does not join or overwrite a Vertex mint when the credential is replaced in flight", async () => {
+      let minted = 0;
+      const firstEntered = gate();
+      const firstRelease = gate();
+
+      const vertex = makeFixture(async () => {
+        minted += 1;
+        const n = minted;
+
+        if (n === 1) {
+          firstEntered.open();
+          await firstRelease.promise;
+        }
+
+        return { body: { access_token: `ya29.${n}`, expires_in: 3600 } };
+      });
+
+      const cred = (email: string) => ({
+        type: "vertex",
+        project_id: "proj-1",
+        email,
+        service_account: { ...sa.account(sa.pem.pkcs1), client_email: email },
+      });
+
+      vertex.add("vertex-a.json", cred("sa1@proj-1.iam.gserviceaccount.com"));
+
+      const firstMint = vertex.manager.ensureFresh("vertex-a.json");
+      await firstEntered.promise;
+
+      // Replace the credential while mint #1 is still in flight.
+      vertex.clock.now = T0 + 1_000;
+      vertex.pool.upsert("vertex-a.json", cred("sa2@proj-1.iam.gserviceaccount.com"), {
+        mergeExisting: false,
+      });
+
+      // Second caller must start a fresh mint for the replacement instead of joining mint #1.
+      const secondResult = ok(await vertex.manager.ensureFresh("vertex-a.json"));
+      expect(secondResult.credential.metadata.access_token).toBe("ya29.2");
+      expect(minted).toBe(2);
+
+      // Releasing stale mint #1 afterwards must not overwrite the cache entry for the replacement.
+      firstRelease.open();
+      expect(ok(await firstMint).credential.metadata.access_token).toBe("ya29.1");
+
+      const cached = ok(await vertex.manager.ensureFresh("vertex-a.json"));
+      expect(cached.refreshed).toBe(false);
+      expect(cached.credential.metadata.access_token).toBe("ya29.2");
+      expect(minted).toBe(2);
+    });
   });
 });

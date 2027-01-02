@@ -323,6 +323,79 @@ describe("failover, retry budget, and cooldown waits", () => {
       assert.strictEqual(cool.calls.length, 1);
     }),
   );
+
+  it.effect("respects excludedIds during Antigravity credits fallback rounds", () =>
+    Effect.gen(function* () {
+      const seen: Array<{ readonly id: string; readonly credits: boolean }> = [];
+
+      const execute: ProviderExecutor["execute"] = (context, _request, options) =>
+        Effect.suspend(() => {
+          const credits = options.metadata.antigravityCredits === true;
+          seen.push({ id: context.credential.id, credits });
+
+          return credits
+            ? Effect.succeed({ payload: '{"ok":true}', headers: new Headers() })
+            : Effect.fail(
+                new ExecutionError({
+                  status: 429,
+                  code: "quota_exhausted",
+                  message: "quota exhausted",
+                }),
+              );
+        });
+
+      const executor: ProviderExecutor = {
+        identifier: "antigravity",
+        execute,
+        executeStream: () => Effect.fail(new ExecutionError({ status: 501, message: "unused" })),
+        countTokens: execute,
+      };
+
+      const agAuth = (email: string) => ({
+        type: "antigravity",
+        email,
+        access_token: `at-${email}`,
+        refresh_token: `rt-${email}`,
+        project_id: "proj-1",
+        expired: "2999-01-01T00:00:00Z",
+      });
+
+      const run = yield* setup(
+        "oauth:\n  providers:\n    antigravity:\n      antigravity-credits: true\n",
+        () => jsonResponse({}),
+        {
+          providers: Layer.succeed(
+            ModelProviders,
+            ModelProviders.of({
+              providersFor: () => Effect.succeed(["antigravity"]),
+              firstAvailableModel: Effect.succeed(undefined),
+            }),
+          ),
+          executors: Layer.succeed(
+            ExecutorRegistry,
+            ExecutorRegistry.of({ get: () => Effect.succeed(executor) }),
+          ),
+          prepare: (h) => {
+            h.pool.upsert("ag-a.json", agAuth("a@x.com"), { mergeExisting: false });
+            h.pool.upsert("ag-b.json", agAuth("b@x.com"), { mergeExisting: false });
+          },
+        },
+      );
+
+      const output = yield* run.exec(
+        executeNonStream({
+          ...chatInput("claude-sonnet-4-6"),
+          excludedIds: ["ag-a.json"],
+        }),
+      );
+
+      assert.strictEqual(output.credentialId, "ag-b.json");
+      assert.deepStrictEqual(seen, [
+        { id: "ag-b.json", credits: false },
+        { id: "ag-b.json", credits: true },
+      ]);
+    }),
+  );
 });
 
 describe("streaming and abort release", () => {

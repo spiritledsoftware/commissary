@@ -594,13 +594,14 @@ export class RefreshManager {
 
     if (cached !== undefined) return this.#vertexSnapshot(credential, cached, false);
 
-    let pending = this.#vertexInflight.get(credential.id);
+    const inflightKey = `${credential.id}\0${fingerprint}`;
+    let pending = this.#vertexInflight.get(inflightKey);
 
     if (pending === undefined) {
       pending = this.#run(mintVertexToken(credential.metadata, this.#now())).finally(() => {
-        this.#vertexInflight.delete(credential.id);
+        this.#vertexInflight.delete(inflightKey);
       });
-      this.#vertexInflight.set(credential.id, pending);
+      this.#vertexInflight.set(inflightKey, pending);
     }
 
     const outcome = await pending;
@@ -613,7 +614,11 @@ export class RefreshManager {
       });
     }
 
-    this.#vertexTokens.set(credential.id, fingerprint, outcome.value);
+    const current = this.#host.refreshTarget(credential.id);
+
+    if (current !== undefined && this.#fingerprint(current.credential) === fingerprint) {
+      this.#vertexTokens.set(credential.id, fingerprint, outcome.value);
+    }
 
     return this.#vertexSnapshot(credential, outcome.value, true);
   }

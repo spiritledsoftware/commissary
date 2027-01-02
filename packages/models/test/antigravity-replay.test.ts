@@ -2,6 +2,9 @@
 // signature restore, pairing-break invalidation, session-key isolation, and Interactions continuation sessions.
 import { Effect } from "effect";
 import { describe, expect, it } from "vite-plus/test";
+import { WorkerExecutionContext } from "@commissary/core";
+import { makeAntigravityExecutor } from "../src/executor/antigravity/executor.ts";
+import { resetMemoryAntigravityState } from "../src/executor/antigravity/state.ts";
 import {
   makeInMemoryContinuationStore,
   prepareAntigravityInteractions,
@@ -20,7 +23,12 @@ import { replaySessionKey } from "../src/executor/antigravity/replay/scope.ts";
 import type { CredentialSnapshot } from "../src/executor/picker.ts";
 import type { ExecutorRequest } from "../src/executor/types.ts";
 import type { Json, JsonObject } from "@commissary/json";
-import { options } from "./support/executor-run.ts";
+import {
+  credential as makeCredential,
+  execute as runExecutor,
+  harness as makeExecutorHarness,
+  options,
+} from "./support/executor-run.ts";
 
 const MODEL = "gemini-3-flash";
 
@@ -346,6 +354,83 @@ describe("replay session key isolation", () => {
     expect(key(fork, {}, { request: contents })).toBe("");
     expect(key(fork, {}, { request: { ...contents, sessionId: "child-1" } })).toBe(
       "session:child-1",
+    );
+  });
+});
+
+describe("Antigravity credits refresh probe scheduling", () => {
+  it("does not claim the credits refresh slot when waitUntil is undefined", async () => {
+    resetMemoryAntigravityState();
+    const executor = makeAntigravityExecutor();
+
+    const cred = makeCredential("antigravity", {
+      id: "ag-credits-probe",
+      metadata: { access_token: "at-probe", project_id: "proj-1" },
+    });
+
+    const h = await makeExecutorHarness(
+      cred,
+      (call) => {
+        if (call.url.endsWith("/v1internal:loadCodeAssist")) {
+          return new Response(
+            JSON.stringify({
+              paidTier: {
+                id: "g1-pro-tier",
+                availableCredits: [{ creditType: "GOOGLE_ONE_AI", creditAmount: "100" }],
+              },
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+
+        return new Response(
+          JSON.stringify({
+            response: {
+              candidates: [
+                { content: { role: "model", parts: [{ text: "ok" }] }, finishReason: "STOP" },
+              ],
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      },
+      "oauth:\n  providers:\n    antigravity:\n      antigravity-credits: true\n",
+    );
+
+    const request: ExecutorRequest = {
+      model: MODEL,
+      payload: { model: MODEL, messages: [{ role: "user", content: "hi" }] },
+    };
+
+    const opts = options({ sourceFormat: "openai" });
+
+    // First run without WorkerExecutionContext (`waitUntil === undefined`) must not claim the 10-min probe lock.
+    await runExecutor(executor, h, request, opts);
+    expect(h.calls.filter((call) => call.url.endsWith("/v1internal:loadCodeAssist"))).toHaveLength(
+      0,
+    );
+
+    // A subsequent run with `waitUntil` must be able to claim the slot and schedule the background probe.
+    const pending: Array<Promise<unknown>> = [];
+
+    const ctx = {
+      waitUntil: (promise: Promise<unknown>) => {
+        pending.push(promise);
+      },
+      passThroughOnException: () => {},
+      // SAFETY: Only `waitUntil` is read by the Antigravity executor.
+    } as unknown as ExecutionContext;
+
+    await Effect.runPromise(
+      executor
+        .execute(h.context, request, opts)
+        .pipe(Effect.provide(h.layers), Effect.provideService(WorkerExecutionContext, ctx)),
+    );
+
+    expect(pending).toHaveLength(1);
+    await Promise.all(pending);
+    expect(h.calls.filter((call) => call.url.endsWith("/v1internal:loadCodeAssist"))).toHaveLength(
+      1,
     );
   });
 });

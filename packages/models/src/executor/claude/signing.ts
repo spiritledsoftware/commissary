@@ -259,7 +259,10 @@ class Scanner {
       if (last === undefined) break;
 
       if (end + 1 < members.length) this.#addEdit(first.start, last.commaAfter + 1);
-      else if (start > 0 && end > start) this.#addEdit(first.start, last.end);
+      else if (start > 0 && end > start)
+        // Claude Code 2.1.220 leaves the preceding comma in its hash view when an object ends with
+        // multiple consecutive dispatch members (Go: internal/runtime/executor/claude_signing.go).
+        this.#addEdit(first.start, last.end);
       else if (start > 0) this.#addEdit(first.commaBefore, last.end);
       else this.#addEdit(first.start, last.end);
       start = end + 1;
