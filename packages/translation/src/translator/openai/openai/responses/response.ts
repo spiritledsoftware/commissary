@@ -460,53 +460,6 @@ const processChunk = (
     if (!isArr(get(root, "choices"))) return [];
   }
 
-  const usage = get(root, "usage");
-
-  if (usage !== undefined) {
-    const prompt = get(usage, "prompt_tokens");
-
-    if (prompt !== undefined) {
-      st.promptTokens = asInt(prompt);
-      st.usageSeen = true;
-    }
-
-    const cached = get(usage, "prompt_tokens_details.cached_tokens");
-
-    if (cached !== undefined) {
-      st.cachedTokens = asInt(cached);
-      st.usageSeen = true;
-    }
-
-    const completion = get(usage, "completion_tokens");
-    const outputTokens = get(usage, "output_tokens");
-
-    if (completion !== undefined) {
-      st.completionTokens = asInt(completion);
-      st.usageSeen = true;
-    } else if (outputTokens !== undefined) {
-      st.completionTokens = asInt(outputTokens);
-      st.usageSeen = true;
-    }
-
-    const reasoningA = get(usage, "output_tokens_details.reasoning_tokens");
-    const reasoningB = get(usage, "completion_tokens_details.reasoning_tokens");
-
-    if (reasoningA !== undefined) {
-      st.reasoningTokens = asInt(reasoningA);
-      st.usageSeen = true;
-    } else if (reasoningB !== undefined) {
-      st.reasoningTokens = asInt(reasoningB);
-      st.usageSeen = true;
-    }
-
-    const total = get(usage, "total_tokens");
-
-    if (total !== undefined) {
-      st.totalTokens = asInt(total);
-      st.usageSeen = true;
-    }
-  }
-
   const nextSeq = (): number => {
     st.seq++;
 
@@ -767,6 +720,53 @@ const processChunk = (
 
     out.push(emit("response.in_progress", inprog));
     st.started = true;
+  }
+
+  const usage = get(root, "usage");
+
+  if (usage !== undefined) {
+    const prompt = get(usage, "prompt_tokens");
+
+    if (prompt !== undefined) {
+      st.promptTokens = asInt(prompt);
+      st.usageSeen = true;
+    }
+
+    const cached = get(usage, "prompt_tokens_details.cached_tokens");
+
+    if (cached !== undefined) {
+      st.cachedTokens = asInt(cached);
+      st.usageSeen = true;
+    }
+
+    const completion = get(usage, "completion_tokens");
+    const outputTokens = get(usage, "output_tokens");
+
+    if (completion !== undefined) {
+      st.completionTokens = asInt(completion);
+      st.usageSeen = true;
+    } else if (outputTokens !== undefined) {
+      st.completionTokens = asInt(outputTokens);
+      st.usageSeen = true;
+    }
+
+    const reasoningA = get(usage, "output_tokens_details.reasoning_tokens");
+    const reasoningB = get(usage, "completion_tokens_details.reasoning_tokens");
+
+    if (reasoningA !== undefined) {
+      st.reasoningTokens = asInt(reasoningA);
+      st.usageSeen = true;
+    } else if (reasoningB !== undefined) {
+      st.reasoningTokens = asInt(reasoningB);
+      st.usageSeen = true;
+    }
+
+    const total = get(usage, "total_tokens");
+
+    if (total !== undefined) {
+      st.totalTokens = asInt(total);
+      st.usageSeen = true;
+    }
   }
 
   const stopReasoning = (text: string): void => {

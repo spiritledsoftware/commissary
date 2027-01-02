@@ -72,3 +72,30 @@ describe("apply_patch bridge (Claude -> Responses)", () => {
     expect(done.state.toolInputError).toBeUndefined();
   });
 });
+
+describe("apply_patch bridge (Interactions -> Responses non-stream)", () => {
+  it.each([
+    ["truncated JSON", '{"id":"int_1","steps":[{"type":"function_call","name":"apply_patch"'],
+    ["plain non-JSON", "not json"],
+  ])("fails closed on malformed %s when apply_patch is declared", (_label, body) => {
+    const ctx = context([PATCH_TOOL]);
+    const out = builtinTranslators.translateNonStream("openai-response", "interactions", ctx, body);
+
+    expect(out).toBeUndefined();
+    expect(ctx.state.toolInputError).toBe("invalid Interactions apply_patch response JSON");
+  });
+
+  it("does not fail with a patch error on malformed JSON when apply_patch is not declared", () => {
+    const ctx = context([{ type: "function", name: "shell", parameters: { type: "object" } }]);
+
+    const out = builtinTranslators.translateNonStream(
+      "openai-response",
+      "interactions",
+      ctx,
+      "not json",
+    );
+
+    expect(out).toBeDefined();
+    expect(ctx.state.toolInputError).toBeUndefined();
+  });
+});

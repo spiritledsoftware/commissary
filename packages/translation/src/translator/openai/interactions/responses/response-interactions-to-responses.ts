@@ -1675,7 +1675,9 @@ const convertNonStream = (context: ResponseContext, body: string): string | unde
   const status = firstNonEmpty(getStr(root, "status"), getStr(root, "interaction.status"));
   const sourceError = firstExisting(get(root, "error"), get(root, "interaction.error"));
 
-  if (
+  if (patchEnabled && root === undefined) {
+    toolInputError = "invalid Interactions apply_patch response JSON";
+  } else if (
     patchEnabled &&
     (status === "failed" || (sourceError !== undefined && sourceError !== null))
   ) {
@@ -1696,11 +1698,6 @@ const convertNonStream = (context: ResponseContext, body: string): string | unde
       getStr(step, "type") === "function_call" &&
       identities.get(getStr(step, "name"))?.applyPatch === true
     ) {
-      if (root === undefined) {
-        toolInputError = "invalid Interactions apply_patch response JSON";
-        break;
-      }
-
       const finished = finishWhole(jsonStringValue(get(step, "arguments"), "{}"));
 
       if ("error" in finished) {
