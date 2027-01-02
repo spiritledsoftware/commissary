@@ -18,7 +18,7 @@ const extractTextContent = (content: Json | undefined): string => {
     if (str(get(part, "type")) !== "text") continue;
     const text = get(part, "text");
 
-    if (exists(text) && trimmed(text) !== "") texts.push(trimmed(text));
+    if (trimmed(text) !== "") texts.push(trimmed(text));
   }
 
   return texts.join("\n").trim();
@@ -37,7 +37,7 @@ const extractResponsesItemText = (content: Json | undefined): string => {
       case "text": {
         const text = get(part, "text");
 
-        if (exists(text) && trimmed(text) !== "") texts.push(trimmed(text));
+        if (trimmed(text) !== "") texts.push(trimmed(text));
       }
     }
   }
@@ -98,7 +98,7 @@ const firstStableRequestContent = (root: Json): string => {
         if (isGeminiThoughtPart(part)) continue;
         const text = get(part, "text");
 
-        if (exists(text) && trimmed(text) !== "") texts.push(trimmed(text));
+        if (trimmed(text) !== "") texts.push(trimmed(text));
       }
 
       if (texts.length > 0) return texts.join("\n");
@@ -120,14 +120,13 @@ export const deriveClaudeUserID = (root: Json): string => {
   let seed = "";
   const promptCacheKey = get(root, "prompt_cache_key");
 
-  if (exists(promptCacheKey) && trimmed(promptCacheKey) !== "")
-    seed = `prompt_cache_key:${trimmed(promptCacheKey)}`;
+  if (trimmed(promptCacheKey) !== "") seed = `prompt_cache_key:${trimmed(promptCacheKey)}`;
 
   if (seed === "") {
     for (const path of ["session_id", "sessionId"]) {
       const value = get(root, path);
 
-      if (exists(value) && trimmed(value) !== "") {
+      if (trimmed(value) !== "") {
         seed = `session_id:${trimmed(value)}`;
         break;
       }
@@ -145,7 +144,7 @@ export const deriveClaudeUserID = (root: Json): string => {
     } else {
       const id = get(root, "conversation_id");
 
-      if (exists(id) && trimmed(id) !== "") seed = `conversation_id:${trimmed(id)}`;
+      if (trimmed(id) !== "") seed = `conversation_id:${trimmed(id)}`;
     }
   }
 
@@ -158,7 +157,7 @@ export const deriveClaudeUserID = (root: Json): string => {
   if (seed === "") {
     const model = get(root, "model");
 
-    if (exists(model) && trimmed(model) !== "") seed += `model:${trimmed(model)}`;
+    if (trimmed(model) !== "") seed += `model:${trimmed(model)}`;
     const instructions = get(root, "instructions");
 
     if (exists(instructions)) seed += `;instructions:${str(instructions)}`;

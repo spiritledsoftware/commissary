@@ -24,7 +24,6 @@ import { geminiShortNameMap } from "./request.ts";
 /** Go `ConvertCodexResponseToGeminiParams`. */
 interface GeminiParams {
   model: string;
-  createdAt: number;
   responseId: string;
   /**
    * Completed function-call chunks, queued in stream order until the next non-storage event flushes them. A queue, not
@@ -177,7 +176,6 @@ export const convertCodexResponseToGemini = (
   if (context.state.value === undefined) {
     const initial: GeminiParams = {
       model: context.model,
-      createdAt: 0,
       responseId: "",
       storageOutputs: [],
       hasOutputTextDelta: false,
@@ -203,10 +201,7 @@ export const convertCodexResponseToGemini = (
   template = set(template, "modelVersion", params.model);
   const createdAt = get(root, "response.created_at");
 
-  if (createdAt !== undefined) {
-    params.createdAt = asInt(createdAt);
-    template = set(template, "createTime", rfc3339(params.createdAt));
-  }
+  if (createdAt !== undefined) template = set(template, "createTime", rfc3339(asInt(createdAt)));
 
   template = set(template, "responseId", params.responseId);
 

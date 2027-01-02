@@ -20,7 +20,7 @@ export const alignOpenAIToolCallMessages = (
   if (messages.length <= 1) return messages;
 
   const assistants: AssistantRecord[] = [];
-  const assistantByCallId = new Map<string, number>();
+  const assistantByCallId = new Set<string>();
   const ambiguous = new Set<string>();
 
   for (const id of extraAmbiguousIds) {
@@ -51,7 +51,7 @@ export const alignOpenAIToolCallMessages = (
           }
 
           if (assistantByCallId.has(callId)) ambiguous.add(callId);
-          assistantByCallId.set(callId, i);
+          assistantByCallId.add(callId);
           callIds.push(callId);
         }
 

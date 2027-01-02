@@ -91,7 +91,6 @@ const interactionsContentPartToOpenAI = (part: Json): JsonObject | undefined => 
 const appendInteractionsContentToOpenAIMessage = (
   msg: JsonObject,
   content: Json | undefined,
-  _role: string,
 ): void => {
   if (content === undefined) return;
 
@@ -126,7 +125,7 @@ const appendInteractionsMessageToOpenAI = (items: Json[], step: Json, role: stri
   const content = get(step, "content");
 
   if (typeof content === "string") msg.content = content;
-  else appendInteractionsContentToOpenAIMessage(msg, content, role);
+  else appendInteractionsContentToOpenAIMessage(msg, content);
   items.push(msg);
 };
 

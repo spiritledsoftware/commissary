@@ -76,10 +76,8 @@ interface ChatToResponsesState {
   nextOutputIx: number;
   msgItemAdded: Map<number, boolean>;
   msgContentAdded: Map<number, boolean>;
-  msgItemDone: Map<number, boolean>;
   funcItemAdded: Map<string, boolean>;
   funcItemCustom: Map<string, boolean>;
-  funcArgsDone: Map<string, boolean>;
   funcItemDone: Map<string, boolean>;
   /** Freeform ("custom") tool names of the request: calls to them become custom_tool_call items. */
   customToolNames: Set<string>;
@@ -122,10 +120,8 @@ const newState = (): ChatToResponsesState => ({
   nextOutputIx: 0,
   msgItemAdded: new Map(),
   msgContentAdded: new Map(),
-  msgItemDone: new Map(),
   funcItemAdded: new Map(),
   funcItemCustom: new Map(),
-  funcArgsDone: new Map(),
   funcItemDone: new Map(),
   customToolNames: new Set(),
   finishReason: "",
@@ -386,8 +382,6 @@ const canFinalizeResponse = (st: ChatToResponsesState): boolean => {
     return false;
   }
 
-  for (const idx of st.msgItemAdded.keys()) if (st.msgItemDone.get(idx) !== true) return false;
-
   for (const key of st.funcItemAdded.keys()) if (st.funcItemDone.get(key) !== true) return false;
 
   return st.reasoningId === "";
@@ -640,41 +634,7 @@ const processChunk = (
   if (!st.started) {
     st.responseId = getStr(root, "id");
     st.created = asInt(get(root, "created"));
-    // Reset aggregation state for a new streaming response.
-    st.msgTextBuf = new Map();
-    st.msgCurrentId = new Map();
-    st.msgSegCount = new Map();
-    st.messages = [];
-    st.reasoningBuf = "";
-    st.reasonings = [];
-    st.reasoningId = "";
-    st.reasoningIndex = 0;
-    st.applyPatchCalls = new Map();
-    st.funcArgsBuf = new Map();
-    st.funcNames = new Map();
-    st.funcCallIds = new Map();
-    st.funcIdentityConflicts = new Map();
-    st.funcOutputIx = new Map();
-    st.funcArgsSent = new Map();
-    st.msgOutputIx = new Map();
-    st.nextOutputIx = 0;
-    st.msgItemAdded = new Map();
-    st.msgContentAdded = new Map();
-    st.msgItemDone = new Map();
-    st.funcItemAdded = new Map();
-    st.funcItemCustom = new Map();
-    st.funcArgsDone = new Map();
-    st.funcItemDone = new Map();
     st.customToolNames = st.toolIndex.custom;
-    st.promptTokens = 0;
-    st.cachedTokens = 0;
-    st.completionTokens = 0;
-    st.totalTokens = 0;
-    st.reasoningTokens = 0;
-    st.finishReason = "";
-    st.usageSeen = false;
-    st.completedEmitted = false;
-    st.completionPending = false;
 
     const created: JsonObject = {
       type: "response.created",
@@ -812,7 +772,7 @@ const processChunk = (
   };
 
   const emitMessageItemDone = (idx: number): void => {
-    if (st.msgItemAdded.get(idx) !== true || st.msgItemDone.get(idx) === true) return;
+    if (st.msgItemAdded.get(idx) !== true) return;
     const msgOutputIndex = st.msgOutputIx.get(idx) ?? 0;
     const fullText = st.msgTextBuf.get(idx) ?? "";
     const itemId = st.msgCurrentId.get(idx) || `msg_${st.responseId}_${idx}`;
@@ -865,7 +825,6 @@ const processChunk = (
     });
     st.msgItemAdded.delete(idx);
     st.msgContentAdded.delete(idx);
-    st.msgItemDone.delete(idx);
     st.msgOutputIx.delete(idx);
     st.msgTextBuf.delete(idx);
     st.msgCurrentId.delete(idx);
@@ -952,7 +911,6 @@ const processChunk = (
           }),
         );
         st.funcItemDone.set(key, true);
-        st.funcArgsDone.set(key, true);
         continue;
       }
 
@@ -966,7 +924,6 @@ const processChunk = (
           }),
         );
         st.funcItemDone.set(key, true);
-        st.funcArgsDone.set(key, true);
         continue;
       }
 
@@ -1030,7 +987,6 @@ const processChunk = (
         st.toolIndex.applyIdentity(itemDone, st.funcNames.get(key) ?? "", "item");
         out.push(emit("response.output_item.done", itemDone));
         st.funcItemDone.set(key, true);
-        st.funcArgsDone.set(key, true);
         continue;
       }
 
@@ -1061,7 +1017,6 @@ const processChunk = (
       st.toolIndex.applyIdentity(itemDone, st.funcNames.get(key) ?? "", "item");
       out.push(emit("response.output_item.done", itemDone));
       st.funcItemDone.set(key, true);
-      st.funcArgsDone.set(key, true);
     }
   };
 

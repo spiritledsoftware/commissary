@@ -38,7 +38,6 @@ interface Params {
   /** The model the upstream reports as serving (`message_start`, a fallback); preferred over the requested one. */
   model: string;
   fallbacks: ClaudeFallbackChain;
-  finishReason: string;
   usage: UsageTokens;
   trailingUsageSent: boolean;
   toolCallsAccumulator: Map<number, ToolCallAccumulator> | undefined;
@@ -166,7 +165,6 @@ export const convertClaudeResponseToOpenAI = (
       responseId: "",
       model: "",
       fallbacks: new ClaudeFallbackChain(),
-      finishReason: "",
       usage: newUsage(),
       trailingUsageSent: false,
       toolCallsAccumulator: undefined,
@@ -342,10 +340,7 @@ export const convertClaudeResponseToOpenAI = (
     case "message_delta": {
       const stopReason = get(get(root, "delta"), "stop_reason");
 
-      if (stopReason !== undefined) {
-        params.finishReason = mapStopReason(str(stopReason));
-        choice.finish_reason = params.finishReason;
-      }
+      if (stopReason !== undefined) choice.finish_reason = mapStopReason(str(stopReason));
 
       const usage = get(root, "usage");
 

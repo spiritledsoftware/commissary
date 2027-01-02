@@ -32,11 +32,7 @@ import {
 } from "../../../common/claude-fallback.ts";
 import { claudeMessagesJSONToSSE } from "../../../common/claude-native-response.ts";
 import { exists, isObj, isStr, str } from "../../../common/gjson.ts";
-import {
-  buildToolSearchCallItem,
-  toolSearchCallItemId,
-  toolSearchCallStatus,
-} from "../../../common/responses-tools.ts";
+import { buildToolSearchCallItem, toolSearchCallStatus } from "../../../common/responses-tools.ts";
 import type { ResponseContext, ResponseTransform } from "../../../registry.ts";
 import {
   ClaudeToolNames,
@@ -131,12 +127,8 @@ const responsesUsage = (u: UsageTokens): ResponsesUsageResult => {
   };
 };
 
-/** Go `claudeToResponsesState` (minus the apply_patch bridge). */
-interface State {
-  /** Whether the request was translated with native tool search (the translator never guesses it from the request). */
-  nativeToolSearch: boolean;
-  toolWinners: Map<string, ToolDescriptor>;
-  toolNames: ClaudeToolNames;
+/** Per-message state replaced on `newState` and on every `message_start`. */
+interface TurnState {
   funcItemAdded: Map<number, boolean>;
   funcArgsSent: Map<number, number>;
   funcBlockStopped: Map<number, boolean>;
@@ -145,12 +137,6 @@ interface State {
   funcInputSnapshot: Map<number, string>;
   funcInputSnapshotErrors: Map<number, string>;
   funcIdentityConflicts: Map<number, boolean>;
-  /** First retained `apply_patch` failure; later lines produce nothing. */
-  toolInputError: string | undefined;
-  completedEmitted: boolean;
-  seq: number;
-  responseId: string;
-  createdAt: number;
   nextOutputIndex: number;
   currentMsgId: string;
   currentFcId: string;
@@ -187,6 +173,63 @@ interface State {
   usage: UsageTokens;
 }
 
+/** Go `claudeToResponsesState`. */
+interface State extends TurnState {
+  /** Whether the request was translated with native tool search (the translator never guesses it from the request). */
+  nativeToolSearch: boolean;
+  toolWinners: Map<string, ToolDescriptor>;
+  toolNames: ClaudeToolNames;
+  /** First retained `apply_patch` failure; later lines produce nothing. */
+  toolInputError: string | undefined;
+  completedEmitted: boolean;
+  seq: number;
+  responseId: string;
+  createdAt: number;
+}
+
+const newTurnState = (): TurnState => ({
+  funcItemAdded: new Map(),
+  funcArgsSent: new Map(),
+  funcBlockStopped: new Map(),
+  applyPatchCalls: new Map(),
+  funcInputSnapshot: new Map(),
+  funcInputSnapshotErrors: new Map(),
+  funcIdentityConflicts: new Map(),
+  nextOutputIndex: 0,
+  currentMsgId: "",
+  currentFcId: "",
+  inTextBlock: false,
+  inFuncBlock: false,
+  messageOpen: false,
+  contentPartOpen: false,
+  messageOutputIndex: -1,
+  funcArgsBuf: new Map(),
+  funcArgsDone: new Map(),
+  funcItemDone: new Map(),
+  funcItemStatus: new Map(),
+  funcNames: new Map(),
+  funcCallIds: new Map(),
+  funcCustom: new Map(),
+  funcOutputIndices: new Map(),
+  textBuf: "",
+  messageAnnotations: [],
+  messageItems: [],
+  reasoningActive: false,
+  reasoningDeltasDone: false,
+  reasoningItemId: "",
+  reasoningBuf: "",
+  reasoningSignature: "",
+  reasoningIndex: -1,
+  reasoningItems: [],
+  webSearchByBlock: new Map(),
+  webSearchByToolId: new Map(),
+  webSearchItems: [],
+  stopReason: "",
+  fallbackModel: "",
+  fallbacks: new ClaudeFallbackChain(),
+  usage: newUsage(),
+});
+
 const newState = (request: Json | undefined, nativeToolSearch: boolean): State => {
   const winners = responsesToolWinners(request, nativeToolSearch);
 
@@ -194,51 +237,12 @@ const newState = (request: Json | undefined, nativeToolSearch: boolean): State =
     nativeToolSearch,
     toolWinners: winners,
     toolNames: ClaudeToolNames.build(request, nativeToolSearch, winners),
-    funcItemAdded: new Map(),
-    funcArgsSent: new Map(),
-    funcBlockStopped: new Map(),
-    applyPatchCalls: new Map(),
-    funcInputSnapshot: new Map(),
-    funcInputSnapshotErrors: new Map(),
-    funcIdentityConflicts: new Map(),
     toolInputError: undefined,
     completedEmitted: false,
     seq: 0,
     responseId: "",
     createdAt: 0,
-    nextOutputIndex: 0,
-    currentMsgId: "",
-    currentFcId: "",
-    inTextBlock: false,
-    inFuncBlock: false,
-    messageOpen: false,
-    contentPartOpen: false,
-    messageOutputIndex: -1,
-    funcArgsBuf: new Map(),
-    funcArgsDone: new Map(),
-    funcItemDone: new Map(),
-    funcItemStatus: new Map(),
-    funcNames: new Map(),
-    funcCallIds: new Map(),
-    funcCustom: new Map(),
-    funcOutputIndices: new Map(),
-    textBuf: "",
-    messageAnnotations: [],
-    messageItems: [],
-    reasoningActive: false,
-    reasoningDeltasDone: false,
-    reasoningItemId: "",
-    reasoningBuf: "",
-    reasoningSignature: "",
-    reasoningIndex: -1,
-    reasoningItems: [],
-    webSearchByBlock: new Map(),
-    webSearchByToolId: new Map(),
-    webSearchItems: [],
-    stopReason: "",
-    fallbackModel: "",
-    fallbacks: new ClaudeFallbackChain(),
-    usage: newUsage(),
+    ...newTurnState(),
   };
 };
 
@@ -257,15 +261,15 @@ const reasoningCarrier = (block: Json | undefined): string => {
   return exists(signature) ? str(signature) : "";
 };
 
-const incompleteDetails = (stopReason: string): { details: Json } | undefined => {
+const incompleteDetails = (stopReason: string): Json | undefined => {
   switch (stopReason.trim().toLowerCase()) {
     case "max_tokens":
     case "model_context_window_exceeded":
-      return { details: { reason: "max_output_tokens" } };
+      return { reason: "max_output_tokens" };
     case "refusal":
       // Safety classifiers stop the turn with a normal 200; Responses clients treat content_filter as a refusal
       // instead of a finished answer.
-      return { details: { reason: "content_filter" } };
+      return { reason: "content_filter" };
   }
 
   return undefined;
@@ -292,17 +296,13 @@ const outputStatus = (stopReason: string): string =>
 
 const terminalState = (
   stopReason: string,
-): { eventType: string; status: string; details: { details: Json } | undefined } => {
+): { eventType: string; status: string; details: Json | undefined } => {
   const details = incompleteDetails(stopReason);
 
   return details !== undefined
     ? { eventType: "response.incomplete", status: "incomplete", details }
     : { eventType: "response.completed", status: "completed", details: undefined };
 };
-
-/** `pickRequestJSON`: the original request when it is valid JSON, else the translated one. */
-const pickRequest = (original: Json | undefined, translated: Json | undefined): Json | undefined =>
-  original ?? translated;
 
 const requestModelName = (original: Json | undefined, translated: Json | undefined): string => {
   for (const raw of [original, translated]) {
@@ -677,7 +677,7 @@ const finalizeFuncItem = (
 
   const outputIndex = functionOutputIndex(st, idx);
   const buf = st.funcArgsBuf.get(idx) ?? "";
-  let args = buf.length > 0 ? buf : "";
+  let args = buf;
   const custom = st.funcCustom.get(idx) === true;
 
   if (!custom && args === "" && status === "completed") args = "{}";
@@ -889,7 +889,7 @@ const finalizeAssistantMessage = (st: State, nextSeq: () => number): string[] =>
       content_index: 0,
       part: {
         type: "output_text",
-        annotations: annotations.length > 0 ? annotations : [],
+        annotations,
         logprobs: [],
         text: fullText,
       },
@@ -907,7 +907,7 @@ const finalizeAssistantMessage = (st: State, nextSeq: () => number): string[] =>
         content: [
           {
             type: "output_text",
-            annotations: annotations.length > 0 ? annotations : [],
+            annotations,
             logprobs: [],
             text: fullText,
           },
@@ -997,7 +997,7 @@ const finalizeToolInput = (context: ResponseContext, st: State): ReadonlyArray<s
 const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArray<string> => {
   const modelName = context.model;
   context.state.value ??= newState(
-    pickRequest(context.originalRequest, context.translatedRequest),
+    context.originalRequest ?? context.translatedRequest,
     context.nativeToolSearch === true,
   );
   // SAFETY: the stream state slot is only ever written with this type by this translator (initialised just above).
@@ -1007,7 +1007,7 @@ const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArra
 
   if (!line.startsWith("data:")) return [];
   const root = tryParseJson(line.slice(5).trim());
-  const request = pickRequest(context.originalRequest, context.translatedRequest);
+  const request = context.originalRequest ?? context.translatedRequest;
   const ev = str(get(root, "type"));
   let out: string[] = [];
   const nextSeq = (): number => ++st.seq;
@@ -1017,45 +1017,9 @@ const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArra
       const msg = get(root, "message");
 
       if (!exists(msg)) break;
+      Object.assign(st, newTurnState());
       st.responseId = str(get(msg, "id"));
       st.createdAt = Math.floor(Date.now() / 1000);
-      st.textBuf = "";
-      st.messageAnnotations = [];
-      st.messageItems = [];
-      st.reasoningBuf = "";
-      st.reasoningActive = false;
-      st.reasoningDeltasDone = false;
-      st.nextOutputIndex = 0;
-      st.inTextBlock = false;
-      st.inFuncBlock = false;
-      st.messageOpen = false;
-      st.contentPartOpen = false;
-      st.currentMsgId = "";
-      st.currentFcId = "";
-      st.messageOutputIndex = -1;
-      st.reasoningItemId = "";
-      st.reasoningSignature = "";
-      st.reasoningIndex = -1;
-      st.reasoningItems = [];
-      st.stopReason = "";
-      st.fallbackModel = "";
-      st.fallbacks.reset();
-      st.funcItemAdded = new Map();
-      st.funcArgsSent = new Map();
-      st.funcBlockStopped = new Map();
-      st.applyPatchCalls = new Map();
-      st.funcInputSnapshot = new Map();
-      st.funcInputSnapshotErrors = new Map();
-      st.funcIdentityConflicts = new Map();
-      st.funcArgsBuf = new Map();
-      st.funcArgsDone = new Map();
-      st.funcItemDone = new Map();
-      st.funcItemStatus = new Map();
-      st.funcNames = new Map();
-      st.funcCallIds = new Map();
-      st.funcCustom = new Map();
-      st.funcOutputIndices = new Map();
-      st.usage = newUsage();
       mergeUsage(st.usage, get(msg, "usage"));
 
       let requestModel =
@@ -1074,45 +1038,43 @@ const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArra
         requestModel = preToken[1];
       }
 
-      const created: JsonObject = {
-        type: "response.created",
-        sequence_number: nextSeq(),
-        response: {
-          id: st.responseId,
-          object: "response",
-          created_at: st.createdAt,
-          status: "in_progress",
-          background: false,
-          error: null,
-          output: [],
-        },
+      const createdResponse: JsonObject = {
+        id: st.responseId,
+        object: "response",
+        created_at: st.createdAt,
+        status: "in_progress",
+        background: false,
+        error: null,
+        output: [],
       };
 
-      if (requestModel !== "")
-        // SAFETY: `response` is an object literal in the event built just above.
-        (created.response as JsonObject).model = requestModel;
-      // SAFETY: `response` is an object literal in the event built just above.
-      setFallbacks(created.response as JsonObject, st.fallbacks);
-      out.push(emit("response.created", created));
+      if (requestModel !== "") createdResponse.model = requestModel;
+      setFallbacks(createdResponse, st.fallbacks);
+      out.push(
+        emit("response.created", {
+          type: "response.created",
+          sequence_number: nextSeq(),
+          response: createdResponse,
+        }),
+      );
 
-      const inProgress: JsonObject = {
-        type: "response.in_progress",
-        sequence_number: nextSeq(),
-        response: {
-          id: st.responseId,
-          object: "response",
-          created_at: st.createdAt,
-          status: "in_progress",
-          output: [],
-        },
+      const inProgressResponse: JsonObject = {
+        id: st.responseId,
+        object: "response",
+        created_at: st.createdAt,
+        status: "in_progress",
+        output: [],
       };
 
-      if (requestModel !== "")
-        // SAFETY: `response` is an object literal in the event built just above.
-        (inProgress.response as JsonObject).model = requestModel;
-      // SAFETY: `response` is an object literal in the event built just above.
-      setFallbacks(inProgress.response as JsonObject, st.fallbacks);
-      out.push(emit("response.in_progress", inProgress));
+      if (requestModel !== "") inProgressResponse.model = requestModel;
+      setFallbacks(inProgressResponse, st.fallbacks);
+      out.push(
+        emit("response.in_progress", {
+          type: "response.in_progress",
+          sequence_number: nextSeq(),
+          response: inProgressResponse,
+        }),
+      );
       break;
     }
 
@@ -1279,7 +1241,12 @@ const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArra
         out.push(...emitPendingFuncArgs(st, idx, nextSeq));
       } else if (typ === "server_tool_use") {
         if (str(get(cb, "name")) === CLAUDE_WEB_SEARCH_TOOL_NAME) {
-          out.push(startWebSearch(st, idx, str(get(cb, "id")), nextSeq).added);
+          const started = startWebSearch(st, idx, str(get(cb, "id")), nextSeq);
+          const input = get(cb, "input");
+
+          if (isObj(input) && claudeWebSearchQuery(JSON.stringify(input)) !== "")
+            started.item.inputBuf += JSON.stringify(input);
+          out.push(started.added);
         }
       } else if (typ === "web_search_tool_result") {
         const toolUseId = str(get(cb, "tool_use_id"));
@@ -1463,131 +1430,11 @@ const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArra
 
       const { eventType, status: responseStatus, details } = terminalState(st.stopReason);
 
-      const response: JsonObject = {
-        id: st.responseId,
-        object: "response",
-        created_at: st.createdAt,
-        status: responseStatus,
-        background: false,
-        error: null,
+      const completed: JsonObject = {
+        type: eventType,
+        sequence_number: nextSeq(),
+        response: buildTerminalResponse(st, request, responseStatus, details),
       };
-
-      const completed: JsonObject = { type: eventType, sequence_number: nextSeq(), response };
-
-      if (details !== undefined) response.incomplete_details = details.details;
-
-      if (isPauseTurn(st.stopReason)) response.end_turn = false;
-      echoRequestFields(response, request);
-
-      if (st.fallbackModel !== "") response.model = st.fallbackModel;
-      setFallbacks(response, st.fallbacks);
-
-      const output: Json[] = [];
-
-      for (const reasoning of st.reasoningItems) {
-        output[reasoning.outputIndex] = {
-          id: reasoning.id,
-          type: "reasoning",
-          status: reasoning.status === "" ? "completed" : reasoning.status,
-          encrypted_content: reasoning.signature,
-          summary: [{ type: "summary_text", text: reasoning.text }],
-        };
-      }
-
-      for (const message of st.messageItems) {
-        output[message.outputIndex] = {
-          id: message.id,
-          type: "message",
-          status: message.status,
-          content: [
-            {
-              type: "output_text",
-              annotations: message.annotations,
-              logprobs: [],
-              text: message.text,
-            },
-          ],
-          role: "assistant",
-        };
-      }
-
-      for (const item of st.webSearchItems) {
-        const rendered = renderWebSearch(item);
-        rendered.status = item.status === "" ? "completed" : item.status;
-        output[item.outputIndex] = rendered;
-      }
-
-      for (const idx of [...st.funcArgsBuf.keys()].toSorted((a, b) => a - b)) {
-        const funcStatus = st.funcItemStatus.get(idx) || "completed";
-        const custom = st.funcCustom.get(idx) === true;
-        let args = !custom && funcStatus === "completed" ? "{}" : "";
-        const buf = st.funcArgsBuf.get(idx) ?? "";
-
-        if (buf.length > 0) args = buf;
-        let callId = st.funcCallIds.get(idx) ?? "";
-        const name = st.funcNames.get(idx) ?? "";
-
-        if (callId === "" && st.currentFcId !== "") callId = st.currentFcId;
-        let item: JsonObject;
-
-        if (isToolSearch(st, name)) {
-          output[st.funcOutputIndices.get(idx) ?? 0] = buildToolSearchCallItem(
-            callId,
-            funcStatus,
-            args,
-          );
-
-          continue;
-        }
-
-        if (custom) {
-          const patchCall = st.applyPatchCalls.get(idx);
-          item = {
-            id: `ctc_${callId}`,
-            type: "custom_tool_call",
-            status: funcStatus,
-            input:
-              patchCall !== undefined ? patchCall.decoder.input() : unwrapCustomToolInput(args),
-            call_id: callId,
-            name: "",
-          };
-        } else {
-          item = {
-            id: `fc_${callId}`,
-            type: "function_call",
-            status: funcStatus,
-            arguments: args,
-            call_id: callId,
-            name: "",
-          };
-        }
-
-        applyNamespaceFields(st, item, request, name);
-        output[st.funcOutputIndices.get(idx) ?? 0] = item;
-      }
-
-      if (output.length > 0) response.output = output;
-
-      const reasoningLength = st.reasoningItems.reduce(
-        (sum, reasoning) => sum + utf8Length(reasoning.text),
-        0,
-      );
-
-      const reasoningTokens = Math.trunc(reasoningLength / 4);
-
-      if (st.usage.hasUsage || reasoningTokens > 0) {
-        const { inputTokens, outputTokens, totalTokens, cachedTokens } = responsesUsage(st.usage);
-
-        const usage: JsonObject = {
-          input_tokens: inputTokens,
-          input_tokens_details: { cached_tokens: cachedTokens },
-          output_tokens: outputTokens,
-          output_tokens_details: { reasoning_tokens: reasoningTokens },
-        };
-
-        if (totalTokens > 0 || st.usage.hasUsage) usage.total_tokens = totalTokens;
-        response.usage = usage;
-      }
 
       st.completedEmitted = true;
       out.push(emit(eventType, completed));
@@ -1600,19 +1447,138 @@ const convertStreamLine = (context: ResponseContext, line: string): ReadonlyArra
 
 const utf8Length = (text: string): number => new TextEncoder().encode(text).length;
 
-interface OutputItem {
-  outputIndex: number;
-  itemType: string;
-  id: string;
-  callId: string;
-  name: string;
-  text: string;
-  signature: string;
-  annotations: Json[];
-  args: string;
-  inputSnapshot: string;
-  results: Json | undefined;
-}
+/** The terminal `response` object shared by the stream's final event and the non-stream body. */
+const buildTerminalResponse = (
+  st: State,
+  request: Json | undefined,
+  responseStatus: string,
+  details: Json | undefined,
+): JsonObject => {
+  const response: JsonObject = {
+    id: st.responseId,
+    object: "response",
+    created_at: st.createdAt,
+    status: responseStatus,
+    background: false,
+    error: null,
+  };
+
+  if (details !== undefined) response.incomplete_details = details;
+
+  if (isPauseTurn(st.stopReason)) response.end_turn = false;
+  echoRequestFields(response, request);
+
+  if (st.fallbackModel !== "") response.model = st.fallbackModel;
+  setFallbacks(response, st.fallbacks);
+
+  const output: Json[] = [];
+
+  for (const reasoning of st.reasoningItems) {
+    output[reasoning.outputIndex] = {
+      id: reasoning.id,
+      type: "reasoning",
+      status: reasoning.status === "" ? "completed" : reasoning.status,
+      encrypted_content: reasoning.signature,
+      summary: [{ type: "summary_text", text: reasoning.text }],
+    };
+  }
+
+  for (const message of st.messageItems) {
+    output[message.outputIndex] = {
+      id: message.id,
+      type: "message",
+      status: message.status,
+      content: [
+        {
+          type: "output_text",
+          annotations: message.annotations,
+          logprobs: [],
+          text: message.text,
+        },
+      ],
+      role: "assistant",
+    };
+  }
+
+  for (const item of st.webSearchItems) {
+    const rendered = renderWebSearch(item);
+    rendered.status = item.status === "" ? "completed" : item.status;
+    output[item.outputIndex] = rendered;
+  }
+
+  for (const idx of [...st.funcArgsBuf.keys()].toSorted((a, b) => a - b)) {
+    const funcStatus = st.funcItemStatus.get(idx) || "completed";
+    const custom = st.funcCustom.get(idx) === true;
+    let args = !custom && funcStatus === "completed" ? "{}" : "";
+    const buf = st.funcArgsBuf.get(idx) ?? "";
+
+    if (buf.length > 0) args = buf;
+    let callId = st.funcCallIds.get(idx) ?? "";
+    const name = st.funcNames.get(idx) ?? "";
+
+    if (callId === "" && st.currentFcId !== "") callId = st.currentFcId;
+    let item: JsonObject;
+
+    if (isToolSearch(st, name)) {
+      output[st.funcOutputIndices.get(idx) ?? 0] = buildToolSearchCallItem(
+        callId,
+        funcStatus,
+        args,
+      );
+
+      continue;
+    }
+
+    if (custom) {
+      const patchCall = st.applyPatchCalls.get(idx);
+      item = {
+        id: `ctc_${callId}`,
+        type: "custom_tool_call",
+        status: funcStatus,
+        input: patchCall !== undefined ? patchCall.decoder.input() : unwrapCustomToolInput(args),
+        call_id: callId,
+        name: "",
+      };
+    } else {
+      item = {
+        id: `fc_${callId}`,
+        type: "function_call",
+        status: funcStatus,
+        arguments: args,
+        call_id: callId,
+        name: "",
+      };
+    }
+
+    applyNamespaceFields(st, item, request, name);
+    output[st.funcOutputIndices.get(idx) ?? 0] = item;
+  }
+
+  if (output.length > 0) response.output = output;
+
+  const reasoningLength = st.reasoningItems.reduce(
+    (sum, reasoning) => sum + utf8Length(reasoning.text),
+    0,
+  );
+
+  const reasoningTokens = Math.trunc(reasoningLength / 4);
+
+  if (st.usage.hasUsage || reasoningTokens > 0) {
+    const { inputTokens, outputTokens, totalTokens, cachedTokens } = responsesUsage(st.usage);
+
+    const usage: JsonObject = {
+      input_tokens: inputTokens,
+      input_tokens_details: { cached_tokens: cachedTokens },
+      output_tokens: outputTokens,
+      output_tokens_details: { reasoning_tokens: reasoningTokens },
+    };
+
+    if (totalTokens > 0 || st.usage.hasUsage) usage.total_tokens = totalTokens;
+    response.usage = usage;
+  }
+
+  return response;
+};
 
 /** `ConvertClaudeResponseToOpenAIResponsesNonStream`. */
 export const convertClaudeResponseToOpenAIResponsesNonStream = (
@@ -1620,494 +1586,71 @@ export const convertClaudeResponseToOpenAIResponsesNonStream = (
   body: string,
 ): string => {
   const [raw, nativeModel] = claudeMessagesJSONToSSE(body);
-  const chunks: string[] = [];
+  const request = context.originalRequest ?? context.translatedRequest;
+  const st = newState(request, context.nativeToolSearch === true);
+  context.state.value = st;
 
   for (const rawLine of raw.split("\n")) {
     const line = rawLine.replace(/\r+$/u, "");
 
-    if (line.startsWith("data:")) chunks.push(line.slice(5));
+    if (line.startsWith("data:")) convertStreamLine(context, line);
   }
 
-  const reqJson = pickRequest(context.originalRequest, context.translatedRequest);
-  const st = newState(reqJson, context.nativeToolSearch === true);
-  context.state.value = st;
+  if (!st.completedEmitted && st.toolInputError === undefined)
+    convertStreamLine(context, 'data: {"type":"message_stop"}');
 
-  /** A retained `apply_patch` failure: the failed response body, and the caller sees a translation failure. */
-  const failNonStream = (error: string): string => {
-    st.toolInputError = error;
-    context.state.toolInputError = error;
+  if (st.toolInputError !== undefined) {
+    context.state.toolInputError = st.toolInputError;
 
-    return JSON.stringify(get(applyPatchFailure(responseId, 0), "response"));
-  };
-
-  const out: JsonObject = {
-    id: "",
-    object: "response",
-    created_at: 0,
-    status: "completed",
-    background: false,
-    error: null,
-    incomplete_details: null,
-    output: [],
-    usage: {
-      input_tokens: 0,
-      input_tokens_details: { cached_tokens: 0 },
-      output_tokens: 0,
-      output_tokens_details: {},
-      total_tokens: 0,
-    },
-  };
-
-  let responseId = "";
-  let createdAt = 0;
-  let stopReason = "";
-  let fallbackModel = "";
-  const fallbacks = new ClaudeFallbackChain();
-
-  const defaultRequestModel =
-    requestModelName(context.originalRequest, context.translatedRequest) || context.model;
-
-  const usageTokens = newUsage();
-  const blockToItem = new Map<number, OutputItem>();
-  const webSearchByToolId = new Map<string, OutputItem>();
-  const outputItems: OutputItem[] = [];
-  let nextOutputIndex = 0;
-  let messageCount = 0;
-  let activeMessageItem: OutputItem | undefined;
-  let pendingAnnotations: Json[] = [];
-
-  const newOutputItem = (itemType: string, blockIndex: number): OutputItem => {
-    const item: OutputItem = {
-      outputIndex: nextOutputIndex++,
-      itemType,
-      id: "",
-      callId: "",
-      name: "",
-      text: "",
-      signature: "",
-      annotations: [],
-      args: "",
-      inputSnapshot: "",
-      results: undefined,
-    };
-
-    outputItems.push(item);
-    blockToItem.set(blockIndex, item);
-
-    return item;
-  };
-
-  for (const ch of chunks) {
-    const root = tryParseJson(ch.trim());
-    const ev = str(get(root, "type"));
-
-    if (ev === "message_stop") break;
-
-    switch (ev) {
-      case "message_start": {
-        const msg = get(root, "message");
-
-        if (exists(msg)) {
-          responseId = str(get(msg, "id"));
-          createdAt = Math.floor(Date.now() / 1000);
-          mergeUsage(usageTokens, get(msg, "usage"));
-
-          const preToken = claudePreTokenFallbackModels(
-            context.originalRequest,
-            context.translatedRequest,
-            defaultRequestModel,
-            str(get(msg, "model")),
-          );
-
-          if (preToken !== undefined) {
-            fallbackModel = preToken[1];
-            fallbacks.recordPreToken(preToken[0], preToken[1]);
-          }
-        }
-
-        break;
-      }
-
-      case "content_block_start": {
-        const cb = get(root, "content_block");
-
-        if (!exists(cb)) break;
-        const idx = asInt(get(root, "index"));
-        const typ = str(get(cb, "type"));
-
-        if (typ !== "text") activeMessageItem = undefined;
-
-        switch (typ) {
-          case "fallback": {
-            const toModel = str(get(cb, "to.model")).trim();
-
-            if (toModel !== "") fallbackModel = toModel;
-            fallbacks.recordBlock(
-              cb,
-              str(get(cb, "from.model")).trim() || defaultRequestModel,
-              fallbackModel,
-              { key: "output_index", index: nextOutputIndex },
-            );
-            break;
-          }
-
-          case "text": {
-            let item = activeMessageItem;
-
-            if (item === undefined) {
-              item = newOutputItem("message", idx);
-              item.id = `msg_${responseId}_${messageCount}`;
-              messageCount++;
-            } else {
-              blockToItem.set(idx, item);
-            }
-
-            if (pendingAnnotations.length > 0) {
-              item.annotations.push(...pendingAnnotations);
-              pendingAnnotations = [];
-            }
-
-            activeMessageItem = item;
-            break;
-          }
-
-          case "tool_use": {
-            let itemType = "function_call";
-            const toolName = str(get(cb, "name"));
-
-            if (isToolSearch(st, toolName)) itemType = "tool_search_call";
-            else if (st.toolWinners.get(st.toolNames.identity(toolName))?.toolType === "custom")
-              itemType = "custom_tool_call";
-            let item = blockToItem.get(idx);
-
-            if (item === undefined) item = newOutputItem(itemType, idx);
-            const callId = str(get(cb, "id"));
-
-            if (callId !== "" && item.callId !== "" && callId !== item.callId)
-              st.funcIdentityConflicts.set(idx, true);
-
-            if (isApplyPatch(st, item.name) || isApplyPatch(st, toolName)) {
-              if (
-                st.funcIdentityConflicts.get(idx) === true ||
-                (toolName !== "" &&
-                  item.name !== "" &&
-                  st.toolNames.identity(toolName) !== st.toolNames.identity(item.name))
-              ) {
-                return failNonStream(CONFLICTING_IDENTITY);
-              }
-            }
-
-            if (toolName !== "") {
-              item.name = toolName;
-              item.itemType = itemType;
-            }
-
-            if (callId !== "") item.callId = callId;
-            const startInput = get(cb, "input");
-
-            if (exists(startInput) && (!isObj(startInput) || Object.keys(startInput).length > 0)) {
-              const rawInput = JSON.stringify(startInput);
-              const snapshotError = validateApplyPatchSnapshots(item.inputSnapshot, rawInput);
-
-              if (snapshotError !== undefined && !st.funcInputSnapshotErrors.has(idx)) {
-                st.funcInputSnapshotErrors.set(idx, snapshotError);
-              }
-
-              item.inputSnapshot = rawInput;
-            }
-
-            if (isApplyPatch(st, item.name)) {
-              const snapshotError = st.funcInputSnapshotErrors.get(idx);
-
-              if (snapshotError !== undefined) return failNonStream(snapshotError);
-            }
-
-            if (item.itemType === "custom_tool_call") item.id = `ctc_${item.callId}`;
-            else if (item.itemType === "tool_search_call")
-              item.id = toolSearchCallItemId(item.callId);
-            else item.id = `fc_${item.callId}`;
-            break;
-          }
-
-          case "server_tool_use": {
-            if (str(get(cb, "name")) !== CLAUDE_WEB_SEARCH_TOOL_NAME) break;
-            const toolUseId = str(get(cb, "id"));
-            const item = newOutputItem("web_search_call", idx);
-            item.id = responsesWebSearchCallID(toolUseId);
-            item.callId = toolUseId;
-            webSearchByToolId.set(toolUseId, item);
-            const input = get(cb, "input");
-
-            if (isObj(input) && claudeWebSearchQuery(JSON.stringify(input)) !== "")
-              item.args += JSON.stringify(input);
-            break;
-          }
-
-          case "web_search_tool_result": {
-            const toolUseId = str(get(cb, "tool_use_id"));
-            const item = webSearchByToolId.get(toolUseId);
-
-            if (item !== undefined) {
-              item.results = claudeWebSearchResultsToResponses(get(cb, "content"));
-            } else if (toolUseId !== "") {
-              // Continuation after pause_turn: the search started in the previous response; keep its result under
-              // the same id.
-              const continued = newOutputItem("web_search_call", idx);
-              continued.id = responsesWebSearchCallID(toolUseId);
-              continued.callId = toolUseId;
-              continued.results = claudeWebSearchResultsToResponses(get(cb, "content"));
-              webSearchByToolId.set(toolUseId, continued);
-            }
-
-            break;
-          }
-
-          case "thinking":
-          case "redacted_thinking": {
-            const item = newOutputItem("reasoning", idx);
-            item.id = `rs_${responseId}_${idx}`;
-            item.signature = reasoningCarrier(cb);
-            break;
-          }
-        }
-
-        break;
-      }
-
-      case "content_block_delta": {
-        const d = get(root, "delta");
-
-        if (!exists(d)) break;
-        const item = blockToItem.get(asInt(get(root, "index")));
-
-        switch (str(get(d, "type"))) {
-          case "text_delta":
-            if (item !== undefined && item.itemType === "message") {
-              const t = get(d, "text");
-
-              if (exists(t)) item.text += str(t);
-            }
-
-            break;
-          case "input_json_delta":
-            if (
-              item !== undefined &&
-              (item.itemType === "function_call" ||
-                item.itemType === "custom_tool_call" ||
-                item.itemType === "tool_search_call" ||
-                item.itemType === "web_search_call")
-            ) {
-              const pj = get(d, "partial_json");
-
-              if (exists(pj)) item.args += str(pj);
-            }
-
-            break;
-          case "thinking_delta":
-            if (item !== undefined && item.itemType === "reasoning") {
-              const t = get(d, "thinking");
-
-              if (exists(t)) item.text += str(t);
-            }
-
-            break;
-          case "signature_delta":
-            if (item !== undefined && item.itemType === "reasoning") {
-              const signature = get(d, "signature");
-
-              if (exists(signature) && str(signature) !== "") item.signature = str(signature);
-            }
-
-            break;
-          case "citations_delta": {
-            const citation = get(d, "citation");
-
-            if (exists(citation) && citation !== null) {
-              if (item !== undefined && item.itemType === "message")
-                item.annotations.push(citation);
-              else if (activeMessageItem !== undefined)
-                activeMessageItem.annotations.push(citation);
-              else pendingAnnotations.push(citation);
-            }
-
-            break;
-          }
-        }
-
-        break;
-      }
-
-      case "message_delta": {
-        const usage = get(root, "usage");
-        mergeUsage(usageTokens, usage);
-        const value = get(root, "delta.stop_reason");
-
-        if (exists(value)) stopReason = str(value);
-
-        const served = fallbacks.recordIterations(
-          get(usage, "iterations"),
-          defaultRequestModel,
-        ).model;
-
-        if (served !== "") fallbackModel = served;
-        break;
-      }
-    }
+    return JSON.stringify(get(applyPatchFailure(st.responseId, 0), "response"));
   }
 
-  const { status: responseStatus, details } = terminalState(stopReason);
-  out.id = responseId;
-  out.created_at = createdAt;
-  out.status = responseStatus;
+  const { status: responseStatus, details } = terminalState(st.stopReason);
+  const out = buildTerminalResponse(st, request, responseStatus, details);
 
-  if (details !== undefined) out.incomplete_details = details.details;
+  // Non-stream response template: always carries output, incomplete_details and zero-defaulted usage.
+  if (out.incomplete_details === undefined) out.incomplete_details = null;
 
-  if (isPauseTurn(stopReason)) out.end_turn = false;
-  echoRequestFields(out, reqJson);
+  if (out.output === undefined) out.output = [];
 
   if (nativeModel !== "") out.model = nativeModel;
 
-  if (fallbackModel !== "") out.model = fallbackModel;
-  setFallbacks(out, fallbacks);
+  if (st.fallbackModel !== "") out.model = st.fallbackModel;
 
-  const outputs: JsonObject[] = [];
-  let failure: string | undefined;
-  outputItems.forEach((outputItem, i) => {
-    if (failure !== undefined) return;
+  const usage: JsonObject = {
+    input_tokens: 0,
+    input_tokens_details: { cached_tokens: 0 },
+    output_tokens: 0,
+    output_tokens_details: {},
+    total_tokens: 0,
+  };
 
-    const itemStatus =
-      responseStatus === "incomplete" && i === outputItems.length - 1 ? "incomplete" : "completed";
-
-    let item: JsonObject | undefined;
-
-    switch (outputItem.itemType) {
-      case "reasoning":
-        item = {
-          id: outputItem.id,
-          type: "reasoning",
-          status: itemStatus,
-          encrypted_content: outputItem.signature,
-          summary: [{ type: "summary_text", text: outputItem.text }],
-        };
-        break;
-      case "web_search_call":
-        item = buildResponsesWebSearchCallItem(
-          outputItem.callId,
-          claudeWebSearchQuery(outputItem.args),
-          outputItem.results,
-        );
-        item.status = webSearchStatus(stopReason, itemStatus, outputItem.results !== undefined);
-        break;
-      case "message":
-        item = {
-          id: outputItem.id,
-          type: "message",
-          status: itemStatus,
-          content: [
-            {
-              type: "output_text",
-              annotations: outputItem.annotations,
-              logprobs: [],
-              text: outputItem.text,
-            },
-          ],
-          role: "assistant",
-        };
-        break;
-      case "custom_tool_call": {
-        let input: string;
-
-        if (isApplyPatch(st, outputItem.name)) {
-          const patchCall = new ApplyPatchCallState("", "", "", "", 0);
-          const pushed = patchCall.pushArguments(outputItem.args);
-
-          if ("error" in pushed) {
-            failure = failNonStream(pushed.error);
-
-            return;
-          }
-
-          const finished = finishClaudeApplyPatchArguments(
-            patchCall,
-            outputItem.args,
-            outputItem.inputSnapshot,
-          );
-
-          if ("error" in finished) {
-            failure = failNonStream(finished.error);
-
-            return;
-          }
-
-          input = finished.input;
-        } else {
-          input = unwrapCustomToolInput(outputItem.args);
-        }
-
-        item = {
-          id: outputItem.id,
-          type: "custom_tool_call",
-          status: itemStatus,
-          input,
-          call_id: outputItem.callId,
-          name: "",
-        };
-        applyNamespaceFields(st, item, reqJson, outputItem.name);
-        break;
-      }
-
-      case "tool_search_call":
-        item = buildToolSearchCallItem(outputItem.callId, itemStatus, outputItem.args);
-        break;
-      case "function_call": {
-        let args = outputItem.args;
-
-        if (args === "" && itemStatus === "completed") args = "{}";
-        item = {
-          id: outputItem.id,
-          type: "function_call",
-          status: itemStatus,
-          arguments: args,
-          call_id: outputItem.callId,
-          name: "",
-        };
-        applyNamespaceFields(st, item, reqJson, outputItem.name);
-        break;
-      }
-    }
-
-    if (item !== undefined) outputs.push(item);
-  });
-
-  if (failure !== undefined) return failure;
-
-  if (outputs.length > 0) out.output = outputs;
-
-  const { inputTokens, outputTokens, totalTokens, cachedTokens } = responsesUsage(usageTokens);
-  // SAFETY: `out` was built with usage and its *_details objects by the response template above.
-  const usage = out.usage as JsonObject;
+  const { inputTokens, outputTokens, totalTokens, cachedTokens } = responsesUsage(st.usage);
 
   if (inputTokens !== 0) usage.input_tokens = inputTokens;
 
   if (cachedTokens !== 0)
-    // SAFETY: `out` was built with usage and its *_details objects by the response template above.
+    // SAFETY: `usage` was built with `input_tokens_details` above.
     (usage.input_tokens_details as JsonObject).cached_tokens = cachedTokens;
 
   if (outputTokens !== 0) usage.output_tokens = outputTokens;
 
   if (totalTokens !== 0) usage.total_tokens = totalTokens;
 
-  const reasoningLength = outputItems
-    .filter((item) => item.itemType === "reasoning")
-    .reduce((sum, item) => sum + utf8Length(item.text), 0);
+  const reasoningLength = st.reasoningItems.reduce(
+    (sum, reasoning) => sum + utf8Length(reasoning.text),
+    0,
+  );
 
   if (reasoningLength > 0) {
     const reasoningTokens = Math.trunc(reasoningLength / 4);
 
     if (reasoningTokens > 0)
-      // SAFETY: `out` was built with usage and its *_details objects by the response template above.
+      // SAFETY: `usage` was built with `output_tokens_details` above.
       (usage.output_tokens_details as JsonObject).reasoning_tokens = reasoningTokens;
   }
+
+  out.usage = usage;
 
   return JSON.stringify(out);
 };
